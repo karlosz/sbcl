@@ -640,10 +640,6 @@
   (dotimes (i 10) (f *another-arena* 1000)))
 (setf (extern-alien "lose_on_corruption_p" int) 1)
 
-;; #+sb-devel preserves some symbols that the test doesn't care about
-;; as the associated function will never be called.
-(defvar *ignore* '("!EARLY-LOAD-METHOD"))
-
 (test-util:with-test (:name :disassemble-pcl-stuff)
   (let ((stream (make-string-output-stream)))
     (with-package-iterator (iter "SB-PCL" :internal :external)
@@ -651,7 +647,6 @@
         (multiple-value-bind (got symbol) (iter)
           (unless got (return))
           (when (and (fboundp symbol)
-                     (not (member (string symbol) *ignore* :test 'string=))
                      (not (closurep (symbol-function symbol)))
                      (not (sb-pcl::generic-function-p
                            (symbol-function symbol))))

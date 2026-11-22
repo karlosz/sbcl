@@ -117,6 +117,12 @@
                  (values nil t)))
               (cond ((eq name 'pathname)
                      (values (pathnamep obj) t))
+                    ((standard-classoid-p type)
+                     (values (and (%pcl-instance-p obj)
+                                  (let ((classoid (layout-classoid (layout-of obj))))
+                                    (or (eq classoid type)
+                                        (and (get-subclassoid classoid type) t))))
+                             t))
                     ((not (%instancep obj))
                      (values nil t)) ; false certainly
                     (t
@@ -180,6 +186,7 @@
                          condition restart
                          pathname sb-impl::host sb-impl::pattern
                          synonym-stream fd-stream
+                         class ; (the host braid's, wrapper.lisp)
                          ;; why on earth is LABEL needed here?
                          sb-assem:label))))
              #+nil (format t "~&(XTYPEP '~S '~S) -> (NIL T)~%" obj spec)
@@ -285,7 +292,7 @@
 (defun ctype-of (x)
   (typecase x
     (function
-     (if (typep x 'generic-function)
+     (if (typep x 'cl:generic-function)
          ;; Since at cross-compile time we build a CLOS-free bootstrap
          ;; version of SBCL, it's unclear how to explain to it what a
          ;; generic function is.
@@ -331,10 +338,6 @@
      ;; future maintainers make the bootstrap code more complicated,
      ;; they can also add new cases here to handle it. -- WHN 2000-11-11
      (error "can't handle ~S in cross CTYPE-OF" x))))
-
-(defun sb-pcl::class-has-a-forward-referenced-superclass-p (x)
-  (declare (ignore x))
-  nil)
 
 (defun non-null-symbol-p (x) (and x (symbolp x)))
 ;; these two functions don't need to be fully general

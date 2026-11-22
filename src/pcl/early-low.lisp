@@ -1,5 +1,5 @@
 ;;;; The inline functions, structures and symbol macro that methods' code
-;;;; uses
+;;;; uses, early, so that the files after this one can have DEFMETHODs
 
 ;;;; This software is part of the SBCL system. See the README file for more
 ;;;; information.

@@ -79,11 +79,10 @@
       (%intern-pv-table (mapcar #'intern-slot-names slot-name-lists)))))
 
 (defun use-standard-slot-access-p (class slot-name type)
-  (or (not (eq **boot-state** 'complete))
-      (and (std-class-p class)
-           (let ((slotd (find-slot-definition class slot-name)))
-             (and slotd
-                  (slot-accessor-std-p slotd type))))))
+  (and (std-class-p class)
+       (let ((slotd (find-slot-definition class slot-name)))
+         (and slotd
+              (slot-accessor-std-p slotd type)))))
 
 (defun slot-missing-info (class slot-name)
   (make-slot-info
@@ -170,8 +169,7 @@
                                                        parameter-or-nil
                                                        env)))
                    (class (find-class class-name nil)))
-              (cond ((or (not (eq **boot-state** 'complete))
-                         (forward-referenced-class-p class))
+              (cond ((forward-referenced-class-p class)
                      (setf class nil))
                     ((and class (not (class-finalized-p class)))
                      (unless (try-finalize-inheritance class)
@@ -291,8 +289,7 @@
   (let ((class (if (consp sparameter) (cdr sparameter) *the-class-t*))
         (parameter (if (consp sparameter) (car sparameter) sparameter))
         slotd)
-    (if (and (eq **boot-state** 'complete)
-             (classp class)
+    (if (and (classp class)
              (typep (setq slotd (find-slot-definition class slot-name))
                     'structure-effective-slot-definition))
         (ecase read/write
@@ -344,8 +341,7 @@
   (let ((class (and (constantp class-form) (constant-form-value class-form)))
         (slot-name (and (constantp slot-name-form)
                         (constant-form-value slot-name-form))))
-    (and (eq **boot-state** 'complete)
-         (standard-class-p class)
+    (and (standard-class-p class)
          (not (eq class *the-class-t*)) ; shouldn't happen, though.
          (let ((slotd (find-slot-definition class slot-name)))
            (and slotd (eq :class (slot-definition-allocation slotd)))))))
@@ -360,25 +356,23 @@
   ;; This is needed because DEFCLASS generates accessor methods before possible
   ;; SLOT-VALUE-USING-CLASS methods are defined, which causes them to take
   ;; the slow path unless we make the conservative assumption here.
-  (if (eq **boot-state** 'complete)
-      (let (slotd)
-        (cond ((or
-                ;; Conditions, and classes for which FIND-CLASS
-                ;; doesn't return them yet.
-                (not (std-class-p class))
-                ;; Should not happen... (FIXME: assert instead?)
-                (eq class *the-class-t*)
-                (not (class-finalized-p class))
-                ;; Strangeness...
-                (not (setf slotd (find-slot-definition class slot-name))))
-               :accessor)
-              ((and (slot-accessor-std-p slotd type)
-                    (or (not conservative) (eq *the-class-standard-class* (class-of class))))
-               ;; The best case.
-               :standard)
-              (t
-               :custom)))
-      :standard))
+  (let (slotd)
+    (cond ((or
+            ;; Conditions, and classes for which FIND-CLASS
+            ;; doesn't return them yet.
+            (not (std-class-p class))
+            ;; Should not happen... (FIXME: assert instead?)
+            (eq class *the-class-t*)
+            (not (class-finalized-p class))
+            ;; Strangeness...
+            (not (setf slotd (find-slot-definition class slot-name))))
+           :accessor)
+          ((and (slot-accessor-std-p slotd type)
+                (or (not conservative) (eq *the-class-standard-class* (class-of class))))
+           ;; The best case.
+           :standard)
+          (t
+           :custom))))
 
 ;;;; SLOT-VALUE
 
@@ -813,7 +807,11 @@
                              ,@(cdddr lmf-params))
                          ,@inner-decls
                          ,@body-sans-decls)))))
-        (method-initargs-form fmf initargs)))))
+        (method-initargs-form (or #+sb-xc-host
+                                  (and (cross-compiling-p) *method-name*
+                                       (xc-method-function fmf))
+                                  fmf)
+                              initargs)))))
 
 ;;; INITARGS and the :FUNCTION of the fast function FMF makes
 (defun method-initargs-form (fmf initargs)
@@ -828,8 +826,7 @@
 ;;; Use arrays and hash tables and the fngen stuff to make this much
 ;;; better. It doesn't really matter, though, because a function
 ;;; returned by this will get called only when the user explicitly
-;;; funcalls a result of method-function. BUT, this is needed to make
-;;; early methods work.
+;;; funcalls a result of method-function.
 (defun method-function-from-fast-function (fmf plist)
   (declare (type function fmf))
   (let* ((method-function nil)

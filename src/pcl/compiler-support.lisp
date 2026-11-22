@@ -35,18 +35,12 @@
 ;;;; STANDARD-CLASS
 
 (deftransform sb-pcl::pcl-instance-p ((object))
-  ;; We declare SPECIFIER-TYPE notinline here because otherwise the
-  ;; literal classoid reflection/dumping machinery will instantiate
-  ;; the type at Genesis time, confusing PCL bootstrapping.
-  (declare (notinline specifier-type))
   (let* ((otype (lvar-type object))
          (standard-object (specifier-type 'standard-object)))
     ;; Flush tests whose result is known at compile time.
     (cond ((csubtypep otype standard-object) t)
           ((not (types-equal-or-intersect otype standard-object)) nil)
           (t `(%pcl-instance-p object)))))
-
-(define-load-time-global sb-pcl::*internal-pcl-generalized-fun-name-symbols* nil)
 
 (defmacro define-internal-pcl-function-name-syntax (name (var) &body body)
   `(progn

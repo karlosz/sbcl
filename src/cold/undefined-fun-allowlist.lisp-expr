@@ -155,4 +155,5 @@
  (sb-lockless:make-so-map/addr
   sb-c::apply-core-fixups
   sb-c::pack-xref-data
-  sb-sys:reinit-internal-real-time))
+  sb-sys:reinit-internal-real-time)
+ (sb-vm:list-allocated-objects))

@@ -670,6 +670,7 @@
 ;;; There are 4 bytes available in the imm32 operand of a dummy MOV instruction.
 ;;; (It's a valid instruction on the theory that illegal opcodes might cause
 ;;; the decode stage in the CPU to behave suboptimally)
+#-sb-xc-host
 (defmacro compact-fsc-instance-hash (fin)
   `(sap-ref-32 (int-sap (get-lisp-obj-address ,fin))
                (+ (ash 3 word-shift) 4 (- fun-pointer-lowtag))))

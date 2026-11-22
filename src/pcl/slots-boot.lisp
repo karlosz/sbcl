@@ -23,35 +23,6 @@
 
 (in-package "SB-PCL")
 
-(define-load-time-global *!temporary-ensure-accessor-functions* nil)
-(defun ensure-accessor (fun-name)
-  (when (member fun-name *!temporary-ensure-accessor-functions* :test 'equal)
-    (error "ENSURE-ACCESSOR ~S called more than once!?" fun-name))
-  ;; In order to allow building PCL with *DERIVE-FUNCTION-TYPES* we have to avoid ever
-  ;; calling SB-C::FTYPE-FROM-DEFINITION on a fake accessor. If that were to happen,
-  ;; the compiler would think the accessor is a non-returning function.
-  ;; These should all return a single value but they have to exacty match what
-  ;; gets derived later on, or else you cause a proclamation mismatch warning.
-  (proclaim `(ftype ,(ecase (car (last fun-name))
-                       (reader `(function (t) *))
-                       (writer `(function (t t) *))
-                       (boundp `(function (t) *)))
-                    ,fun-name))
-  (push fun-name *!temporary-ensure-accessor-functions*)
-  #| We don't really need "fast" global slot accessors while building PCL.
-  ;; With few exceptions, all methods use a permutation vector for slot access.
-  ;; In a pinch, these would suffice, should it become utterly necessary:
-  (destructuring-bind (slot-name method) (cddr fun-name)
-    (setf (fdefinition fun-name)
-          (ecase method
-            (reader (lambda (object) (slot-value object slot-name)))
-            (writer (lambda (newval object) (setf (slot-value object slot-name) newval)))
-            (boundp (lambda (object) (slot-boundp object slot-name)))
-            (makunbound (lambda (object) (slot-makunbound object slot-name))))))|#
-  (setf (fdefinition fun-name)
-        (lambda (&rest args)
-          (error "Nooooo! ~S accidentally invoked on ~S" fun-name args))))
-
 (defun make-structure-slot-value-function (slotd)
   (if (slot-definition-always-bound-p slotd)
       (slot-definition-internal-reader-function slotd)
@@ -358,12 +329,6 @@
                      (emf-funcall sdfun class instance slotd))))
      `(,name ,(class-name class) ,(slot-definition-name slotd)))))
 
-(defun maybe-class (class-or-name)
-  (when (eq **boot-state** 'complete)
-    (if (typep class-or-name 'class)
-        class-or-name
-        (find-class class-or-name nil))))
-
 (defun make-initargs (slot-name kind method-function)
   (let ((initargs (copy-tree method-function))
         (slot-names (list slot-name)))
@@ -373,10 +338,9 @@
             (:writer (list '() slot-names))))
     initargs))
 
-(defun make-std-reader-method-function (class-or-name slot-name)
-  (let ((class (maybe-class class-or-name)))
-    (make-initargs
-     slot-name :reader
+(defun make-std-reader-method-function (class slot-name)
+  (make-initargs
+   slot-name :reader
    (ecase (slot-access-strategy class slot-name 'reader t)
      (:standard
       (make-method-function
@@ -393,12 +357,11 @@
          (pv-binding1 ((sb-impl::unreachable)
                        (instance) nil)
            (instance-read-custom .pv. 0 instance)))
-       ((std-reader :custom) slot-name)))))))
+       ((std-reader :custom) slot-name))))))
 
-(defun make-std-writer-method-function (class-or-name slot-name)
-  (let ((class (maybe-class class-or-name)))
-    (make-initargs
-     slot-name :writer
+(defun make-std-writer-method-function (class slot-name)
+  (make-initargs
+   slot-name :writer
    (ecase (slot-access-strategy class slot-name 'writer t)
      (:standard
       (macrolet ((writer-method-function (safe)
@@ -412,7 +375,7 @@
                                 .good-new-value.)
                           ,@(when safe '(nil t)))))
                      ((std-writer :standard ,(if safe :checked :unchecked)) slot-name))))
-          (if (and class (safe-p class))
+        (if (safe-p class)
             (writer-method-function t)
             (writer-method-function nil))))
      ((:custom :accessor)
@@ -421,12 +384,11 @@
          (pv-binding1 ((sb-impl::unreachable)
                        (instance) nil)
            (instance-write-custom .pv. 0 instance nv)))
-       ((std-writer :custom) slot-name)))))))
+       ((std-writer :custom) slot-name))))))
 
-(defun make-std-boundp-method-function (class-or-name slot-name)
-  (let ((class (maybe-class class-or-name)))
-    (make-initargs
-     slot-name :boundp
+(defun make-std-boundp-method-function (class slot-name)
+  (make-initargs
+   slot-name :boundp
    (ecase (slot-access-strategy class slot-name 'boundp t)
      (:standard
       (make-method-function
@@ -443,12 +405,11 @@
          (pv-binding1 ((sb-impl::unreachable)
                        (instance) nil)
            (instance-boundp-custom .pv. 0 instance)))
-       ((std-boundp :custom) slot-name)))))))
+       ((std-boundp :custom) slot-name))))))
 
-(defun make-std-makunbound-method-function (class-or-name slot-name)
-  (let ((class (maybe-class class-or-name)))
-    (make-initargs
-     slot-name :makunbound
+(defun make-std-makunbound-method-function (class slot-name)
+  (make-initargs
+   slot-name :makunbound
    (ecase (slot-access-strategy class slot-name 'makunbound t)
      (:standard
       (make-method-function
@@ -465,7 +426,7 @@
          (pv-binding1 ((sb-impl::unreachable)
                        (instance) nil)
            (instance-makunbound-custom .pv. 0 instance)))
-       ((std-makunbound :custom) slot-name)))))))
+       ((std-makunbound :custom) slot-name))))))
 
 (defun make-fallback-reader-method-function (slot-name)
   (make-initargs
@@ -498,3 +459,49 @@
     (lambda (instance)
       (slot-makunbound instance slot-name))
     ((fallback-makunbound) slot-name))))
+
+(defun ensure-accessor (fun-name) ; Make FUN-NAME exist as a GF if it doesn't
+  (destructuring-bind (slot-name method) (cddr fun-name)
+    (let ((reader-specializers (load-time-value (list (find-class 'slot-object)) t))
+          (writer-specializers (load-time-value (list (find-class 't)
+                                                      (find-class 'slot-object)) t))
+          (fallback-reader-specializers
+            (load-time-value (list (find-class 't)) t))
+          (fallback-writer-specializers
+            (load-time-value (list (find-class 't) (find-class 't)) t)))
+      (multiple-value-bind (lambda-list specializers method-class initargs doc
+                            fallback-initargs
+                            fallback-specializers)
+          (ecase method
+            (reader
+             (values '(object) reader-specializers 'global-reader-method
+                     (make-std-reader-method-function *the-class-slot-object* slot-name)
+                     "automatically-generated reader method"
+                     (make-fallback-reader-method-function slot-name)
+                     fallback-reader-specializers))
+            (writer
+             (values '(new-value object) writer-specializers
+                     'global-writer-method
+                     (make-std-writer-method-function *the-class-slot-object* slot-name)
+                     "automatically-generated writer method"
+                     (make-fallback-writer-method-function slot-name)
+                     fallback-writer-specializers))
+            (boundp
+             (values '(object) reader-specializers 'global-boundp-method
+                     (make-std-boundp-method-function *the-class-slot-object* slot-name)
+                     "automatically-generated boundp method"
+                     (make-fallback-boundp-method-function slot-name)
+                     fallback-reader-specializers))
+            (makunbound
+             (values '(object) reader-specializers 'global-makunbound-method
+                     (make-std-makunbound-method-function *the-class-slot-object* slot-name)
+                     "automatically-generated makunbound method"
+                     (make-fallback-makunbound-method-function slot-name)
+                     fallback-reader-specializers)))
+        (let ((gf (ensure-generic-function fun-name :lambda-list lambda-list)))
+          (add-method gf (make-a-method method-class ()
+                                        lambda-list fallback-specializers
+                                        fallback-initargs doc :slot-name slot-name))
+          (add-method gf (make-a-method method-class ()
+                                        lambda-list specializers
+                                        initargs doc :slot-name slot-name)))))))

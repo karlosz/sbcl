@@ -222,7 +222,7 @@
   (sb-ext:package-lock-violation condition)
   (sb-ext:package-locked-error condition)
   (sb-ext:symbol-package-locked-error condition)
-  (sb-ext:package-locked-error-symbol function)
+  (sb-ext:package-locked-error-symbol generic-function)
   (sb-ext:package-locked-p function)
   (sb-ext:lock-package function)
   (sb-ext:unlock-package function)

@@ -84,11 +84,6 @@
                (declare (ignorable obj env))
                ,target-expr))))))
 
-;;; Deferred methods (which include initial methods) are installed
-;;; later by the full CLOS implementation. These can have any number
-;;; of specialized arguments or qualifiers.
-(define-load-time-global sb-pcl::*!deferred-methods* '())
-
 (defvar *dont-shake* ())
 
 ;;; Tell the tree shaker not to delete SYMBOLS.

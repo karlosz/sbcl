@@ -129,9 +129,9 @@
   condition type SB-EXT:DEFCONSTANT-UNEQL and choose either the
   CONTINUE restart or ABORT restart as appropriate."
   (sb-ext:defconstant-uneql condition)
-  (sb-ext:defconstant-uneql-name function)
-  (sb-ext:defconstant-uneql-new-value function)
-  (sb-ext:defconstant-uneql-old-value function))
+  (sb-ext:defconstant-uneql-name (reader sb-ext:defconstant-uneql))
+  (sb-ext:defconstant-uneql-new-value (reader sb-ext:defconstant-uneql))
+  (sb-ext:defconstant-uneql-old-value (reader sb-ext:defconstant-uneql)))
 
 (defsection @style-warnings (:title "Style Warnings")
   "SBCL gives style warnings about various kinds of perfectly legal code,
@@ -286,8 +286,8 @@
   argument, which should be a member of the list returned by the
   condition accessor SB-EXT:NAME-CONFLICT-SYMBOLS."
   (sb-ext:name-conflict condition)
-  (sb-ext:name-conflict-datum function)
-  (sb-ext:name-conflict-symbols function))
+  (sb-ext:name-conflict-datum generic-function)
+  (sb-ext:name-conflict-symbols generic-function))
 
 (defsection @garbage-collection (:title "Garbage Collection"
                                  :concepts ("garbage collection"))
@@ -1279,9 +1279,9 @@
   (documentation generic-function)
   "__Conditions__:"
   (sb-ext:implicit-generic-function-warning condition)
-  (sb-ext:implicit-generic-function-name function)
+  (sb-ext:implicit-generic-function-name (reader sb-ext:implicit-generic-function-warning))
   (sb-ext:unknown-keyword-argument condition)
-  (sb-ext:unknown-keyword-argument-name function)
+  (sb-ext:unknown-keyword-argument-name (reader sb-ext:unknown-keyword-argument))
   (sb-ext:package-does-not-exist condition))
 
 (defsection @stale-extensions (:title "Stale Extensions")

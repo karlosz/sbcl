@@ -1385,9 +1385,7 @@
         ;; When cross compiling, if the entry is a DEFUN, then we also
         ;; dump a FOP-FSET so that the cold loader can instantiate the
         ;; definition at cold-load time, allowing forward references
-        ;; to functions in top-level forms. If the entry is a
-        ;; DEFMETHOD, we dump a FOP-MSET so that the cold loader
-        ;; recognizes the method definition.
+        ;; to functions in top-level forms.
         #+sb-xc-host
         (let ((name (entry-info-name entry))
               (template (entry-closure-template component entry)))
@@ -1403,17 +1401,7 @@
                 ((legal-fun-name-p name)
                  (dump-object name file)
                  (dump-push entry-handle file)
-                 (dump-fop 'fop-fset file))
-                ((and (listp name)
-                      (eq (first name) 'sb-pcl::fast-method))
-                 (let ((method (second name))
-                       (qualifiers (butlast (cddr name)))
-                       (specializers (first (last name))))
-                   (dump-object method file)
-                   (dump-object qualifiers file)
-                   (dump-object specializers file)
-                   (dump-push entry-handle file)
-                   (dump-fop 'fop-mset file)))))
+                 (dump-fop 'fop-fset file))))
         (setf (gethash entry (fasl-output-entry-table file)) entry-handle)
         (let ((old (gethash entry (fasl-output-patch-table file))))
           (when old
@@ -1499,6 +1487,7 @@
                     (layout-classoid obj)))
   ;; STANDARD-OBJECT could in theory be dumpable, but nothing else,
   ;; because all its subclasses can evolve to have new layouts.
+  #-sb-xc-host
   (aver (not (logtest (layout-flags obj) +pcl-object-layout-flag+)))
   (let ((name (layout-classoid-name obj)))
     ;; Q: Shouldn't we aver that NAME is the proper name for its classoid?
@@ -1526,7 +1515,7 @@
   (let ((circ (fasl-output-circularity-table file)))
     (dolist (slot-name slot-names)
       (if (slot-boundp object slot-name)
-          (let* ((value (slot-value object slot-name))
+          (let* ((value (cl:slot-value object slot-name))
                  (ref (gethash value circ)))
             (cond (ref
                    (push (make-circularity :type :slot-set
@@ -1541,7 +1530,7 @@
                    (sub-dump-object value file))))
           (dump-fop 'fop-misc-trap file))
       (sub-dump-object slot-name file)))
-  (sub-dump-object (class-name (class-of object)) file)
+  (sub-dump-object (cl:class-name (cl:class-of object)) file)
   (dump-fop 'fop-instance file (length slot-names)))
 
 ;;;; code coverage

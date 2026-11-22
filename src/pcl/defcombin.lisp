@@ -27,7 +27,7 @@
 ;;; in the long syntax. But it clearly does not, because if you write
 ;;; (&WHOLE v) then you get (LAMBDA (&WHOLE V ...) ...) which is illegal
 ;;;
-(defmacro define-method-combination (&whole form name . args)
+(sb-xc:defmacro define-method-combination (&whole form name . args)
   (declare (ignore args))
   (check-designator name 'define-method-combination)
   `(progn
@@ -63,18 +63,45 @@
                       (method-combination-info-cache info)))))))
 
 ;;;; standard method combination
-(setf (gethash 'standard **method-combinations**)
-      (make-method-combination-info
-       :constructor (lambda (options)
-                      (when options
-                        (method-combination-error "STANDARD method combination accepts no options."))
-                      *standard-method-combination*)
-       :cache (list (cons nil *standard-method-combination*))))
+;;; (a function, so its template is the target's)
+(defun standard-method-combination-constructor ()
+  (template-lambda (standard-method-combination-constructor) () (options)
+    (when options
+      (method-combination-error "STANDARD method combination accepts no options."))
+    *standard-method-combination*))
 
 (defmethod compute-primary-methods ((gf generic-function)
                                     (combin (eql *standard-method-combination*))
                                     applicable-methods)
   (remove-if #'method-qualifiers applicable-methods))
+
+;; FIXME shouldn't this specialize on STANDARD-METHOD-COMBINATION?
+(defmethod invalid-qualifiers ((gf generic-function)
+                               combin
+                               method)
+  (let* ((qualifiers (method-qualifiers method))
+         (qualifier (first qualifiers))
+         (type-name (method-combination-type-name combin))
+         (why (cond
+                ((cdr qualifiers)
+                 "has too many qualifiers")
+                (t
+                 (aver (not (standard-method-combination-qualifier-p
+                             qualifier)))
+                 "has an invalid qualifier"))))
+    (invalid-method-error
+     method
+     "~@<The method ~S on ~S ~A.~
+      ~@:_~@:_~
+      ~@(~A~) method combination requires all methods to have one of ~
+      the single qualifiers ~{~S~#[~; and ~:;, ~]~} or to have no ~
+      qualifier at all.~@:>"
+     method gf why type-name +standard-method-combination-qualifiers+)))
+
+(defmethod compute-primary-methods ((gf generic-function)
+                                    combin
+                                    applicable-methods)
+  applicable-methods)
 
 (defun update-mcs (name new old frobmc)
   (declare (function frobmc))
@@ -533,8 +560,15 @@
                            values)))))
 
 ;;; The built-in method combination types as taken from page 1-31 of
-;;; 88-002R. Note that the STANDARD method combination type is defined
-;;; by hand in the file combin.lisp.
+;;; 88-002R, and STANDARD, with the method combinations braid-build.lisp
+;;; made of STANDARD and OR (:MOST-SPECIFIC-FIRST).  The host braid makes them,
+;;; and genesis writes them.
+#+sb-xc-host
+(defun !make-method-combinations ()
+(setf (gethash 'standard **method-combinations**)
+      (make-method-combination-info
+       :constructor (standard-method-combination-constructor)
+       :cache (list (cons nil *standard-method-combination*))))
 (define-method-combination +      :identity-with-one-argument t)
 (define-method-combination and    :identity-with-one-argument t)
 (define-method-combination append :identity-with-one-argument nil)
@@ -543,13 +577,6 @@
 (define-method-combination min    :identity-with-one-argument t)
 (define-method-combination nconc  :identity-with-one-argument t)
 (define-method-combination progn  :identity-with-one-argument t)
-
-;;; we made OR (:MOST-SPECIFIC-FIRST) earlier in the build; hook it in
 (define-method-combination or     :identity-with-one-argument t)
-(let ((info (gethash 'or **method-combinations**)))
-  (aver info)
-  (aver (null (method-combination-info-cache info)))
-  (setf (method-combination-info-cache info)
-        (list (cons '(:most-specific-first) *or-method-combination*))))
-(add-to-weak-hashset #'make-specializer-form-using-class
-                     (method-combination-%generic-functions *or-method-combination*))
+(setf (method-combination-info-cache (gethash 'or **method-combinations**))
+      (list (cons '(:most-specific-first) *or-method-combination*))))

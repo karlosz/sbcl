@@ -1775,7 +1775,7 @@
        (if (every #'acyclic-type-p types)
            `(make-alien-values-type
              :values (list ,@(mapcar #'make-type-load-form types))))))))
-(!set-load-form-method alien-type (:xc :target)
+(!set-load-form-method alien-type (:xc)
   (lambda (self env)
     (declare (ignore env))
     (aver (acyclic-type-p self))

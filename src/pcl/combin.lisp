@@ -27,23 +27,16 @@
   (let ((fn (cadr (assoc method method-alist))))
     (if fn
         (values fn nil nil nil)
-        (multiple-value-bind (mf fmf)
-            (if (listp method)
-                (early-method-function method)
-                (values nil (safe-method-fast-function method)))
-          (let* ((pv-table (and fmf (method-plist-value method :pv-table))))
-            (if (and fmf (or (null pv-table) wrappers))
-                (let* ((pv-wrappers (when pv-table
-                                      (pv-wrappers-from-all-wrappers
-                                       pv-table wrappers)))
-                       (pv (when (and pv-table pv-wrappers)
-                             (pv-table-lookup pv-table pv-wrappers))))
-                  (values mf t fmf pv))
-                (values
-                 (or mf (if (listp method)
-                            (bug "early method with no method-function")
-                            (method-function method)))
-                 t nil nil)))))))
+        (let* ((fmf (safe-method-fast-function method))
+               (pv-table (and fmf (method-plist-value method :pv-table))))
+          (if (and fmf (or (null pv-table) wrappers))
+              (let* ((pv-wrappers (when pv-table
+                                    (pv-wrappers-from-all-wrappers
+                                     pv-table wrappers)))
+                     (pv (when (and pv-table pv-wrappers)
+                           (pv-table-lookup pv-table pv-wrappers))))
+                (values nil t fmf pv))
+              (values (method-function method) t nil nil))))))
 
 (defun make-effective-method-function (generic-function form &optional
                                        method-alist wrappers)
@@ -73,20 +66,14 @@
       (let* ((cm-args (cdr form))
              (method (car cm-args)))
         (when method
-          (if (if (listp method)
-                  (eq (car method) :early-method)
-                  (method-p method))
+          (if (method-p method)
               (if method-alist-p
                   t
-                  (multiple-value-bind (mf fmf)
-                      (if (listp method)
-                          (early-method-function method)
-                          (values nil (safe-method-fast-function method)))
-                    (declare (ignore mf))
-                    (let* ((pv-table (and fmf (method-plist-value method :pv-table))))
-                      (if (and fmf (or (null pv-table) wrappers-p))
-                          'fast-method-call
-                          'method-call))))
+                  (let* ((fmf (safe-method-fast-function method))
+                         (pv-table (and fmf (method-plist-value method :pv-table))))
+                    (if (and fmf (or (null pv-table) wrappers-p))
+                        'fast-method-call
+                        'method-call)))
               (if (and (consp method) (eq (car method) 'make-method))
                   (make-effective-method-fun-type
                    generic-function (cadr method) method-alist-p wrappers-p)
@@ -106,8 +93,7 @@
   ;; or aren't to prevent the leaky next methods bug.
   (let* ((cm-args (cdr form))
          (fmf-p (and (null no-fmf-p)
-                     (or (not (eq **boot-state** 'complete))
-                         (gf-fast-method-function-p generic-function))
+                     (gf-fast-method-function-p generic-function)
                      (null (cddr cm-args))))
          (method (car cm-args))
          (cm-args1 (cdr cm-args)))
@@ -154,8 +140,6 @@
 
 (defun make-emf-from-method
     (gf method cm-args fmf-p &optional method-alist wrappers)
-  ;; Avoid style-warning about compiler-macro being unavailable.
-  (declare (notinline make-instance))
   (multiple-value-bind (mf real-mf-p fmf pv)
       (get-method-function method method-alist wrappers)
     (if fmf
@@ -176,9 +160,7 @@
                :arg-info arg-info :value value)))
         (if real-mf-p
             (flet ((frob-cm-arg (arg)
-                     (if (if (listp arg)
-                             (eq (car arg) :early-method)
-                             (method-p arg))
+                     (if (method-p arg)
                          arg
                          (if (and (consp arg) (eq (car arg) 'make-method))
                              (let ((emf (make-effective-method-function
@@ -227,9 +209,7 @@
 (defun make-effective-method-function-simple1
     (gf method cm-args fmf-p &optional method-alist wrappers)
   (when method
-    (if (if (listp method)
-            (eq (car method) :early-method)
-            (method-p method))
+    (if (method-p method)
         (make-emf-from-method gf method cm-args fmf-p method-alist wrappers)
         (if (and (consp method) (eq (car method) 'make-method))
             (make-effective-method-function gf
@@ -267,11 +247,9 @@
       (get-generic-fun-info gf)
     (let ((ll (make-fast-method-call-lambda-list nreq applyp))
           (mc-args-p
-           (when (eq **boot-state** 'complete)
-             ;; Otherwise the METHOD-COMBINATION slot is not bound.
-             (let ((combin (generic-function-method-combination gf)))
-               (and (long-method-combination-p combin)
-                    (long-method-combination-args-lambda-list combin)))))
+           (let ((combin (generic-function-method-combination gf)))
+             (and (long-method-combination-p combin)
+                  (long-method-combination-args-lambda-list combin))))
           ;; FIXME: this name in the lambda almost completely defeats
           ;; the fngen cache when compiling method combinations
           ;; since no two expressions will be EQUAL. Perhaps we should
@@ -378,9 +356,7 @@
     (declare (ignore nkeys arg-info))
     (let* ((*rebound-effective-method-gensyms*
             *global-effective-method-gensyms*)
-           (name (if (early-gf-p generic-function)
-                     (!early-gf-name generic-function)
-                     (generic-function-name generic-function)))
+           (name (generic-function-name generic-function))
            (arg-info (cons nreq applyp))
            (effective-method-lambda (expand-effective-method-function
                                      generic-function effective-method)))
@@ -430,16 +406,15 @@
 (defun standard-method-combination-qualifier-p (qualifier)
   (member qualifier +standard-method-combination-qualifiers+))
 
-(defun standard-compute-effective-method
-    (generic-function combin applicable-methods)
+(defmethod compute-effective-method
+    ((generic-function generic-function)
+     (combin standard-method-combination) applicable-methods)
   (collect ((before) (primary) (after) (around))
     (flet ((invalid (method)
-             (return-from standard-compute-effective-method
+             (return-from compute-effective-method
                `(invalid-qualifiers ',generic-function ',combin ',method))))
       (dolist (m applicable-methods)
-        (let ((qualifiers (if (listp m)
-                              (early-method-qualifiers m)
-                              (safe-method-qualifiers m))))
+        (let ((qualifiers (safe-method-qualifiers m)))
           (cond
             ((null qualifiers) (primary m))
             ((cdr qualifiers) (invalid m))
@@ -501,8 +476,9 @@
 (defun short-method-combination-qualifier-p (type-name qualifier)
   (or (eq qualifier type-name) (eq qualifier :around)))
 
-(defun short-compute-effective-method
-    (generic-function combin applicable-methods)
+(defmethod compute-effective-method
+    ((generic-function generic-function)
+     (combin short-method-combination) applicable-methods)
   (let ((type-name (method-combination-type-name combin))
         (operator (short-combination-operator combin))
         (ioa (short-combination-identity-with-one-argument combin))
@@ -510,7 +486,7 @@
         (around ())
         (primary ()))
     (flet ((invalid (method)
-             (return-from short-compute-effective-method
+             (return-from compute-effective-method
                `(invalid-qualifiers ',generic-function ',combin ',method))))
       (dolist (m applicable-methods)
         (let ((qualifiers (method-qualifiers m)))
@@ -565,9 +541,7 @@
       (multiple-value-bind (nopt allowp keys)
           (analyze (gf-lambda-list gf))
         (dolist (method methods)
-          (let ((ll (if (consp method)
-                        (early-method-lambda-list method)
-                        (method-lambda-list method))))
+          (let ((ll (method-lambda-list method)))
             (multiple-value-bind (n allowp method-keys)
                 (analyze ll)
               (declare (ignore n))
@@ -612,23 +586,6 @@
                      (sb-c::restart-point ,restart)
                      (sb-c::%unknown-key-arg-error lose ,restart)))))))))
 
-;;;; the STANDARD method combination type. This is coded by hand
-;;;; (rather than with DEFINE-METHOD-COMBINATION) for bootstrapping
-;;;; and efficiency reasons. Note that the definition of the
-;;;; FIND-METHOD-COMBINATION-METHOD appears in the file
-;;;; defcombin.lisp. This is because EQL methods can't appear in the
-;;;; bootstrap.
-;;;;
-;;;; The DEFCLASS for the METHOD-COMBINATION and
-;;;; STANDARD-METHOD-COMBINATION classes has to appear here for this
-;;;; reason. This code must conform to the code in the file
-;;;; defcombin.lisp, look there for more details.
-
-(defun compute-effective-method (generic-function combin applicable-methods)
-  (standard-compute-effective-method generic-function
-                                     combin
-                                     applicable-methods))
-
 ;;; not INVALID-METHOD-ERROR as that would violate CLHS 11.1.2.1.1
 (define-condition invalid-method-program-error (program-error simple-condition)
   ())
@@ -646,3 +603,66 @@
     (error 'method-combination-program-error
            :format-control "~@<method combination error in CLOS dispatch: ~2I~_~?~:>"
            :format-arguments (list format-control format-arguments))))
+
+;;;; errors of effective methods
+
+(define-condition effective-method-condition (reference-condition)
+  ((generic-function :initarg :generic-function
+                     :reader effective-method-condition-generic-function)
+   (method :initarg :method :initform nil
+           :reader effective-method-condition-method)
+   (args :initarg :args
+         :reader effective-method-condition-args))
+  (:default-initargs
+   :generic-function (missing-arg)
+   :args (missing-arg)))
+
+(define-condition effective-method-error (error
+                                          effective-method-condition)
+  ((problem :initarg :problem :reader effective-method-error-problem))
+  (:default-initargs :problem (missing-arg))
+  (:report
+   (lambda (condition stream)
+     (format stream "~@<~A for the generic function ~2I~_~S ~I~_when ~
+                     called ~@[from method ~2I~_~S~I~_~]with arguments ~
+                     ~2I~_~S.~:>"
+             (effective-method-error-problem condition)
+             (effective-method-condition-generic-function condition)
+             (effective-method-condition-method condition)
+             (effective-method-condition-args condition)))))
+
+(define-condition no-applicable-method-error (effective-method-error)
+  ()
+  (:default-initargs
+   :problem "There is no applicable method"
+   :references '((:ansi-cl :section (7 6 6)))))
+(defmethod no-applicable-method (generic-function &rest args)
+  (error 'no-applicable-method-error
+         :generic-function generic-function
+         :args args))
+
+(define-condition no-next-method-error (effective-method-error)
+  ()
+  (:default-initargs
+   :problem "There is no next method"
+   :references '((:ansi-cl :section (7 6 6 2)))))
+(defmethod no-next-method ((generic-function standard-generic-function)
+                           (method standard-method) &rest args)
+  (error 'no-next-method-error
+         :generic-function generic-function
+         :method method
+         :args args))
+
+;;; An extension to the ANSI standard: in the presence of e.g. a
+;;; :BEFORE method, it would seem that going through
+;;; NO-APPLICABLE-METHOD is prohibited, as in fact there is an
+;;; applicable method.  -- CSR, 2002-11-15
+(define-condition no-primary-method-error (effective-method-error)
+  ()
+  (:default-initargs
+   :problem "There is no primary method"
+   :references '((:ansi-cl :section (7 6 6 2)))))
+(defmethod no-primary-method (generic-function &rest args)
+  (error 'no-primary-method-error
+         :generic-function generic-function
+         :args args))

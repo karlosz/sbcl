@@ -190,12 +190,12 @@
   deprecation-related warning and error conditions. All common slots and
   readers are defined in this condition class."
   (sb-ext:deprecation-condition condition)
-  (sb-ext:deprecation-condition-name function)
-  (sb-ext:deprecation-condition-namespace function)
-  (sb-ext:deprecation-condition-replacements function)
-  (sb-ext:deprecation-condition-runtime-error function)
-  (sb-ext:deprecation-condition-software function)
-  (sb-ext:deprecation-condition-version function)
+  (sb-ext:deprecation-condition-name (reader sb-ext:deprecation-condition))
+  (sb-ext:deprecation-condition-namespace (reader sb-ext:deprecation-condition))
+  (sb-ext:deprecation-condition-replacements (reader sb-ext:deprecation-condition))
+  (sb-ext:deprecation-condition-runtime-error (reader sb-ext:deprecation-condition))
+  (sb-ext:deprecation-condition-software (reader sb-ext:deprecation-condition))
+  (sb-ext:deprecation-condition-version (reader sb-ext:deprecation-condition))
   (sb-ext:early-deprecation-warning condition)
   (sb-ext:late-deprecation-warning condition)
   (sb-ext:final-deprecation-warning condition)

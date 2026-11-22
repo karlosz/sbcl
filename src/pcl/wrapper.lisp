@@ -46,23 +46,53 @@
   (aver (listp (wrapper-info wrapper)))
   (setf (wrapper-info wrapper) newval))
 
-;;; This is called in BRAID when we are making wrappers for classes
-;;; whose slots are not initialized yet, and which may be built-in
-;;; classes.
-(defun !boot-make-wrapper (length name &optional (bitmap +layout-all-tagged+))
-  (let ((found (find-classoid name nil)))
-    (cond
-     (found
-      (let ((layout (classoid-layout found)))
-        (aver layout)
-        layout))
-     (t
-       (make-layout (hash-layout-name name)
-                    (make-standard-classoid :name name)
-                    :length length
-                    :flags (logior +pcl-object-layout-flag+ +strictly-boxed-flag+)
-                    :bitmap bitmap
-                    :invalid nil)))))
+;;; The meta-braid's classoids and layouts, which the cross-compiler knows
+;;; as types.  T, FUNCTION, CONDITION, ... keep their classoid's layout.
+#+sb-xc-host
+(labels ((layout-named (name)
+           (let ((classoid (find-classoid name nil)))
+             (if classoid
+                 (classoid-layout classoid)
+                 (let* ((inherits ; as %UPDATE-LISP-CLASS-LAYOUT orders them
+                          (order-layout-inherits
+                           (map 'simple-vector #'layout-named
+                                (reverse (rest (!early-collect-cpl name))))))
+                        (classoid (make-standard-classoid :name name))
+                        (layout (make-layout
+                                 (hash-layout-name name) classoid
+                                 :length (length (!early-class-slots name)) :invalid nil
+                                 :inherits inherits
+                                 ;; All funcallable instances have the same bitmap.  This
+                                 ;; is checked in verify_range() of gencgc.
+                                 :bitmap (if (find (find-layout 'function) inherits)
+                                             sb-kernel::funinstance-layout-bitmap
+                                             sb-kernel::+layout-all-tagged+)
+                                 ;; as MAKE-WRAPPER's
+                                 :flags (logior sb-kernel::+pcl-object-layout-flag+
+                                                sb-kernel::+strictly-boxed-flag+))))
+                   (register-layout layout :invalidate nil) ; (its subclassoids)
+                   (setf (classoid-cell-classoid (find-classoid-cell name :create t)) classoid
+                         (info :type :kind name) :instance)
+                   layout)))))
+  (dolist (ecd *!early-class-definitions*)
+    (layout-named (ecd-class-name ecd))))
+
+;;; The meta-braid's class names as host types, but for those with other
+;;; classoids (T, FUNCTION, ...).  (When this expands, compiling the file,
+;;; the others have no classoid yet.)
+#+sb-xc-host
+(macrolet ((def ()
+             `(progn
+                ,@(loop for ecd in *!early-class-definitions*
+                        for name = (ecd-class-name ecd)
+                        for classoid = (find-classoid name nil)
+                        for predicate = (symbolicate "TYPEP/" (cl:package-name
+                                                               (cl:symbol-package name))
+                                                     ":" name)
+                        unless (and classoid (not (typep classoid 'standard-classoid)))
+                          collect `(defun ,predicate (x) (sb-xc:typep x ',name))
+                          and collect `(deftype ,name () '(satisfies ,predicate))))))
+  (def))
 
 ;;; In SBCL, as in CMUCL, the layouts (a.k.a wrappers) for built-in
 ;;; and structure classes already exist when PCL is initialized, so we
@@ -324,9 +354,7 @@
         (system    *the-class-system-class*)
         (frc       *the-class-forward-referenced-class*))
     (flet ((specializer->metatype (x)
-             (let* ((specializer-class (if (eq **boot-state** 'complete)
-                                           (specializer-class-or-nil x)
-                                           x))
+             (let* ((specializer-class (specializer-class-or-nil x))
                     (meta-specializer (class-of specializer-class)))
                (cond
                  ((eq x *the-class-t*) t)

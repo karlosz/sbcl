@@ -463,6 +463,16 @@
             ((a :initarg :a))))
     (assert (null (sb-mop:generic-function-methods #'condition-reinit-a)))))
 
+;;; The system's condition accessors are generic functions too.
+(with-test (:name (:condition-accessors generic-function))
+  (labels ((check (class)
+             (dolist (slot (sb-mop:class-direct-slots class))
+               (dolist (name (append (sb-mop:slot-definition-readers slot)
+                                     (sb-mop:slot-definition-writers slot)))
+                 (assert (typep (fdefinition name) 'generic-function))))
+             (mapc #'check (sb-mop:class-direct-subclasses class))))
+    (check (find-class 'condition))))
+
 ;;; Code compiled before a generic function has a user's method doesn't
 ;;; rely on what DEFKNOWN says of the function: not its type, nor that it
 ;;; needn't be called for its effect.
@@ -485,6 +495,13 @@
     (setf *not-a-stream-calls* nil)
     (funcall effect x)
     (assert (equal *not-a-stream-calls* (list x)))))
+
+(with-test (:name (:system-class :source) :skipped-on :no-source-locs)
+  (dolist (name '(t stream sequence condition structure-object class))
+    (assert (sb-pcl::definition-source (find-class name))))
+  (assert (sb-c:definition-source-location-namestring
+           (sb-pcl::definition-source
+            (first (sb-mop:class-direct-slots (find-class 'class)))))))
 
 ;;; PCL's own accessor methods are documented as a user's are.
 (with-test (:name (:system-class :accessor-documentation))

@@ -141,16 +141,10 @@
 
 ;;; CALL-NEXT-METHOD argument checker implementation
 
-;;; The eval-when is due to a deficiency in compile-time handling of DEFCLASS which
-;;; doesn't make the new class accessible to the optimizer for MAKE-INSTANCE with a
-;;; quoted symbol as the argument. But we explicitly call pass ERROR = T in
-;;; (SB-PCL::FIND-CLASS-FROM-CELL STREAM-FUNCTION NIL T) dynamically within a
-;;; CLASS-NOT-FOUND handler. What the fsck? How about don't pass ERRORP = T ?
-(eval-when (:compile-toplevel :load-toplevel :execute)
 (defclass cnm-args-checker (standard-generic-function)
   ((%generic-function :initarg :generic-function
                       :reader cnm-args-checker-generic-function))
-  (:metaclass funcallable-standard-class)))
+  (:metaclass funcallable-standard-class))
 
 (defun %make-cnm-checker (generic-function)
   (let ((nreq (generic-function-nreq generic-function)))

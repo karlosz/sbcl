@@ -21,6 +21,36 @@
 
 (declaim (declaration explicit-check always-bound))
 
+;;; The cross-compiler's shadowed CLOS names (*PCL-SHADOWS*) are the host's.
+(eval-when (:compile-toplevel :load-toplevel :execute)
+(defun uncross-pcl-name (name)
+  (cond ((and (symbolp name) (eq (cl:symbol-package name) (find-package "SB-XC"))
+              (member (symbol-name name) sb-cold::*pcl-shadows* :test #'string=))
+         (find-symbol (symbol-name name) "CL"))
+        ((consp name) (mapcar #'uncross-pcl-name name))
+        (t name))))
+
+(defvar sb-pcl::*recorded-definitions* nil) ; (kind . form), latest first, until drained
+(defun sb-pcl::!record-definition (kind form)
+  `(eval-when (:compile-toplevel :execute)
+     (push '(,kind . ,form) sb-pcl::*recorded-definitions*)))
+(defmacro sb-xc:defgeneric (&whole form name &rest rest)
+  (if (eq *package* (find-package "SB-PCL"))
+      (sb-pcl::!record-definition :generic-function form)
+      `(cl:defgeneric ,(uncross-pcl-name name) ,@rest)))
+(defmacro sb-xc:defmethod (&whole form name &rest rest)
+  (when (eq *package* (find-package "SB-PCL"))
+    (return-from sb-xc:defmethod (sb-pcl::!record-definition :method form)))
+  (let* ((qualifiers (loop while (and rest (atom (car rest))) collect (pop rest)))
+         (lambda-list (pop rest)))
+    `(cl:defmethod ,(uncross-pcl-name name) ,@qualifiers
+       ,(let ((rest (member-if (lambda (p) (member p cl:lambda-list-keywords)) lambda-list)))
+          (append (mapcar (lambda (p)
+                            (if (consp p) (list (first p) (uncross-pcl-name (second p))) p))
+                          (ldiff lambda-list rest))
+                  rest))
+       ,@rest)))
+
 ;;; CMUCL warns about NIL not being an integer
 #+host-quirks-cmu
 (declaim (notinline position position-if position-if-not))
@@ -41,6 +71,14 @@
        ,@doc)))
 
 (defmacro define-load-time-global (&rest args) `(defvar ,@args))
+
+(defmacro sb-pcl::braid-definition (form)
+  `(macrolet ((sb-c:source-location () '(sb-c::make-definition-source-location)))
+     ,form))
+(defmacro sb-xc:define-method-combination (&whole form &rest args)
+  (declare (ignore args))
+  `(sb-pcl::braid-definition
+    ,(funcall (sb-xc:macro-function 'sb-xc:define-method-combination) form nil)))
 
 (defmacro sb-xc:defconstant (&rest args)
   `(eval-when (:compile-toplevel :load-toplevel :execute)

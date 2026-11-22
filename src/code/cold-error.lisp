@@ -101,6 +101,8 @@
 ;;;; working with *CURRENT-ERROR-DEPTH* and *MAXIMUM-ERROR-DEPTH*
 
 ;;; counts of nested errors (with internal errors double-counted)
+(define-load-time-global *maximum-error-depth* 10)
+(declaim (fixnum *maximum-error-depth*))
 (sb-impl:define-thread-local *current-error-depth* 0)
 (declaim (fixnum *current-error-depth*))
 
@@ -119,11 +121,17 @@
 (push '("SB-KERNEL" infinite-error-protect) *!removable-symbols*)
 
 ;;; a helper function for INFINITE-ERROR-PROTECT
-;;; This is the cold-init variant which just barfs right away
 (defun infinite-error-protector ()
   (/show "entering INFINITE-ERROR-PROTECTOR" *CURRENT-ERROR-DEPTH*)
-  (%primitive print "Argh! corrupted error depth, halting")
-  (%primitive sb-c:halt))
+  (let ((cur *current-error-depth*))
+    (cond ((> cur *maximum-error-depth*)
+           (/show "*MAXIMUM-ERROR-DEPTH*" *maximum-error-depth*)
+           (/show0 "in INFINITE-ERROR-PROTECTOR, calling ERROR-ERROR")
+           (sb-impl::error-error "Help! " cur " nested errors. "
+                                 "SB-KERNEL:*MAXIMUM-ERROR-DEPTH* exceeded."))
+          (t
+           (/show0 "returning normally from INFINITE-ERROR-PROTECTOR")
+           (1+ cur)))))
 
 (defun error (datum &rest arguments)
   "Invoke the signal facility on a condition formed from DATUM and ARGUMENTS.
@@ -198,44 +206,42 @@ of condition handling occurring."
         (sb-debug:*stack-top-hint* (or sb-debug:*stack-top-hint* 'break)))
     (apply #'%break 'break datum arguments)))
 
-;;; These functions definitions are for cold-init.
-;;; The real definitions are found in 'warm-error.lisp'
-(define-load-time-global *!cold-warn-action* #+sb-devel 'print #-sb-devel nil)
-(defun warn (datum &rest arguments)
-  (declare (explicit-check datum)) ;; CONDITION-CLASS not yet defined
-  (when (and (stringp datum) (plusp (mismatch "defining setf macro" datum)))
-    (return-from warn nil))
-  (let ((action (cond ((boundp '*!cold-warn-action*) *!cold-warn-action*)
-                      ((not (member datum
-                                    '(asterisks-around-constant-variable-name
-                                      redefinition-with-defun)))
-                       'print))))
-    (when (member action '(lose print))
-      (let ((*package* *cl-package*))
-        (write-string "cold WARN: datum=")
-        (write (get-lisp-obj-address datum) :radix t :base 16)
-        (write-string " = ")
-        (write datum)
-        (write-char #\space)
-        (write (get-lisp-obj-address arguments) :radix t :base 16)
-        (terpri)
-        (cond ((typep datum 'instance)
-               (dotimes (i (%instance-length datum))
-                 (write-string "  Slot ")
-                 (write i)
-                 (write-string " = ")
-                 (write (%instance-ref datum i))
-                 (terpri)))
-              (arguments
-               (write-string "Args:")
-               (terpri)
-               (do-rest-arg ((arg) arguments)
-                 (write-string " | ")
-                 (write arg)
-                 (terpri))))))
-    (when (eq action 'lose)
-      (sb-sys:%primitive sb-c:halt)
-      (sb-impl::critically-unreachable "losing-warn"))))
-(defun style-warn (datum &rest arguments)
-  (declare (notinline warn))
-  (apply 'warn datum arguments))
+(flet ((%warn (datum super default-type caller &rest arguments)
+         (infinite-error-protect
+          (let ((condition (apply #'coerce-to-condition datum default-type caller
+                                  arguments))
+                (superclassoid-name (classoid-name super)))
+            ;; CONDITION is necessarily an INSTANCE,
+            ;; but pedantry requires it be the right subtype of instance.
+            (unless (classoid-typep (%instance-layout condition)
+                                    super condition)
+              (error 'simple-type-error
+                     :datum datum :expected-type superclassoid-name
+                     :format-control "~S does not designate a ~A class"
+                     :format-arguments (list datum superclassoid-name)))
+            (restart-case (%signal condition)
+              (muffle-warning ()
+                :report "Skip warning."
+                (return-from %warn nil)))
+            (format *error-output* "~&~@<~S: ~3i~:_~A~:>~%"
+                    superclassoid-name condition)))
+         nil))
+
+  (defun warn (datum &rest arguments)
+  "Warn about a situation by signalling a condition formed by DATUM and
+   ARGUMENTS. While the condition is being signaled, a MUFFLE-WARNING restart
+   exists that causes WARN to immediately return NIL."
+    (declare (explicit-check))
+    ;; FIXME: figure out how to get genesis to understand that certain
+    ;; classoids (particularly those defined by the language standard)
+    ;; never need to go through the classoid-cell indirection,
+    ;; as the classoid object itself is essentially permanent.
+    (apply #'%warn datum (classoid-cell-classoid
+                         #.(find-classoid-cell 'warning :create t))
+           'simple-warning 'warn arguments))
+
+  (defun style-warn (datum &rest arguments)
+    (declare (explicit-check))
+    (apply #'%warn datum (classoid-cell-classoid
+                         #.(find-classoid-cell 'style-warning :create t))
+           'simple-style-warning 'style-warn arguments)))
