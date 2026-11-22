@@ -56,8 +56,7 @@
 
 (defun transform-note (transform)
   (or #+sb-xc-host (documentation (transform-function transform) 'function)
-      #-sb-xc-host (and (fboundp 'sb-pcl::fun-doc)
-                        (funcall 'sb-pcl::fun-doc (transform-function transform)))
+      #-sb-xc-host (sb-pcl::fun-doc (transform-function transform))
       "optimize"))
 
 (defmethod print-object ((x transform) stream)

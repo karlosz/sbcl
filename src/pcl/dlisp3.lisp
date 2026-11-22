@@ -24,8 +24,10 @@
 (in-package "SB-PCL")
 
 ;;; Rather than compiling the constructors here, just tickle the range
-;;; of shapes defined above, leaving the generation of the
-;;; constructors to precompile-dfun-constructors.
+;;; of shapes defined above: bridge PCL makes their constructors
+;;; (GET-DFUN-CONSTRUCTOR), and genesis writes them.
+#+sb-xc-host
+(defun !make-dfun-constructors ()
 (let ((checking-or-caching-list
         '((t nil (class) nil)
           (t nil (class class) nil)
@@ -69,4 +71,4 @@
              (if return-value-p
                  (values (list metatypes) 'emit-in-checking-p)
                  (values (list metatypes applyp) 'emit-checking)))
-       (apply #'get-dfun-constructor generator args)))))
+       (apply #'get-dfun-constructor generator args))))))

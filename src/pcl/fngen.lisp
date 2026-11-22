@@ -23,6 +23,7 @@
 
 (in-package "SB-PCL")
 
+#-sb-xc-host
 (defun pcl-compile (expr safety)
   (labels ((strictly-heap-p (x)
              (or (atom x)
@@ -69,6 +70,28 @@
               nil nil nil
               '((:declare sb-c::tlab :system)))))
        (sb-c:compile-in-lexenv (maybe-copy-expr) lexenv nil nil nil nil nil)))))
+;;; A stand-in for the target's function, which the cross-compiler compiles
+;;; later (BRIDGE-COLD-COMPILE).  The host never calls it.
+#+sb-xc-host
+(defun pcl-compile (expr safety)
+  (declare (ignore safety))
+  (multiple-value-bind (name closure-name closure-fun-name)
+      (bridge-cold-compile expr)
+    (flet ((target-only (&rest args)
+             (declare (ignore args))
+             (error "bridge PCL: ~S is the target's only" name)))
+      (if closure-name
+          ;; stand-ins for the target's closures over the same values
+          (make-host-function
+           name nil
+           (lambda (&rest arguments)
+             (set-fun-name (make-host-function closure-name
+                                               (coerce arguments 'simple-vector)
+                                               #'target-only)
+                           closure-fun-name)))
+          (set-fun-name (make-host-function name nil #'target-only)
+                        (and (typep expr '(cons (eql sb-int:named-lambda) (cons t list)))
+                             (second expr)))))))
 
 ;;; GET-FUN is the main user interface to this code. It is like
 ;;; COMPILE, only more efficient. It achieves this efficiency by
@@ -119,57 +142,33 @@
       (list (constant-form-value form))
       nil))
 
-(defstruct (fgen (:constructor make-fgen (gensyms generator generator-lambda system))
-                 (:copier nil))
-  gensyms
-  generator
-  generator-lambda
-  system)
-(declaim (freeze-type fgen))
-
-;;; *FGENS* stores all the function generators we have so far. Each
-;;; element is a FGEN structure as implemented below. Don't ever touch this
-;;; table by hand, use GET-FUN-GENERATOR and ENSURE-FGEN.
+;;; *FGENS* stores all the function generators we have so far, by their
+;;; tests. Don't ever touch this table by hand, use GET-FUN-GENERATOR.
 ;;; We use explicit locking for properly scoped R/M/W operation without
 ;;; recursion on the mutex. So the table is not specified as :SYNCHRONIZED.
-(define-load-time-global *fgens* (make-hash-table :test #'equal))
+(define-cold-init-global *fgens* (make-hash-table :test #'equal))
 
-(defun ensure-fgen (test gensyms generator generator-lambda system)
-  (let ((table *fgens*))
-    (with-system-mutex ((hash-table-lock table))
-      (let ((old (gethash test table)))
-        (cond (old
-               (setf (fgen-generator old) generator)
-               (unless (fgen-system old)
-                 (setf (fgen-system old) system)))
-              (t
-               (unless (eql (sb-vm:thread-current-arena) 0)
-                 (setq gensyms (ensure-heap-list gensyms))
-                 (sb-vm:without-arena
-                     (setq test (copy-tree test)
-                           generator-lambda  (copy-tree generator-lambda))))
-               (setf (gethash test table)
-                     (make-fgen gensyms generator generator-lambda system))))))))
-
-
 (defun get-fun-generator (lambda test-converter code-converter)
   (let* ((test (compute-test lambda test-converter))
-         (table *fgens*)
-         (fgen (with-system-mutex ((hash-table-lock table))
-                 (gethash test table))))
-    (if fgen
-        (fgen-generator fgen)
+         (table *fgens*))
+    (or (with-system-mutex ((hash-table-lock table))
+          (gethash test table))
         (get-new-fun-generator lambda test code-converter))))
 
 (defun get-new-fun-generator (lambda test code-converter)
   (multiple-value-bind (code gensyms) (compute-code lambda code-converter)
-    (let ((generator-lambda `(lambda ,gensyms
-                               (declare (optimize (sb-c:store-source-form 0)
-                                                  (sb-c::store-xref-data 0)))
-                               (function ,code))))
-      (let ((generator (pcl-compile generator-lambda :safe)))
-        (ensure-fgen test gensyms generator generator-lambda nil)
-        generator))))
+    (let ((generator (pcl-compile `(lambda ,gensyms
+                                     (declare (optimize (sb-c:store-source-form 0)
+                                                        (sb-c::store-xref-data 0)))
+                                     (function ,code))
+                                  :safe))
+          (table *fgens*))
+      (with-system-mutex ((hash-table-lock table))
+        (setf (gethash (if (eql (sb-vm:thread-current-arena) 0)
+                           test
+                           (sb-vm:without-arena (copy-tree test)))
+                       table)
+              generator)))))
 
 (defun compute-test (lambda test-converter)
   (let ((*walk-form-expand-macros-p* t))
@@ -213,24 +212,6 @@
                            f)))))
     (res))))
 
-(defmacro precompile-function-generators (&optional system)
-  (let (collect)
-    ;; In single threaded code, only at system build time, and not used after.
-    (maphash (lambda (test fgen)
-                 (when (or (null (fgen-system fgen))
-                           (eq (fgen-system fgen) system))
-                   (when system
-                     (setf (fgen-system fgen) system))
-                   (push `(ensure-fgen
-                           ',test
-                           ',(fgen-gensyms fgen)
-                           (function ,(fgen-generator-lambda fgen))
-                           ',(fgen-generator-lambda fgen)
-                           ',system)
-                         collect)))
-               *fgens*)
-    `(progn ,@collect)))
-
 (defstruct (codegen-parms (:conc-name nil)
                           (:constructor make-codegen-parms ())
                           (:predicate nil))

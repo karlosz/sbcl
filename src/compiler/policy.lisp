@@ -162,6 +162,12 @@ See also :POLICY option in WITH-COMPILATION-UNIT."
                  ;; Otherwise take the adjusted quality.
                  (%policy-quality policy index)))))
 
+(defmethod print-object ((self policy) stream)
+  (if *print-readably*
+      (call-next-method)
+      (print-unreadable-object (self stream :type t)
+        (write (policy-to-decl-spec self) :stream stream))))
+
 ;; Return T if P1 and P2 are policies which are specified to be the same.
 ;; A result of NIL does not imply that definitely P1 /= P2
 ;; because a multitude of policies can be effectively equal.

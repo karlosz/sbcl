@@ -428,6 +428,62 @@
               (find-method #'slot331a nil
                            (list (find-class 'condition-bug-331a))))))
 
+;;; REINITIALIZE-INSTANCE of a condition class keeps what it isn't given,
+;;; and a redefinition removes the methods of the readers it doesn't have.
+(define-condition condition-reinit-super () ())
+(define-condition condition-reinit (condition-reinit-super)
+  ((a :initarg :a :reader condition-reinit-a)))
+(with-test (:name (reinitialize-instance :condition-class))
+  (let ((super (find-class 'condition-reinit-super))
+        (class (find-class 'condition-reinit)))
+    (reinitialize-instance class)
+    (assert (equal (sb-mop:class-direct-superclasses class) (list super)))
+    (assert (equal (sb-mop:class-direct-subclasses super) (list class)))
+    (assert (equal (mapcar #'sb-mop:slot-definition-name
+                           (sb-mop:class-direct-slots class))
+                   '(a)))
+    (assert (= 1 (condition-reinit-a (make-condition 'condition-reinit :a 1))))
+    (eval '(define-condition condition-reinit (condition-reinit-super)
+            ((a :initarg :a))))
+    (assert (null (sb-mop:generic-function-methods #'condition-reinit-a)))))
+
+;;; The system's condition accessors are generic functions too.
+(with-test (:name (:condition-accessors generic-function))
+  (labels ((check (class)
+             (dolist (slot (sb-mop:class-direct-slots class))
+               (dolist (name (append (sb-mop:slot-definition-readers slot)
+                                     (sb-mop:slot-definition-writers slot)))
+                 (assert (typep (fdefinition name) 'generic-function))))
+             (mapc #'check (sb-mop:class-direct-subclasses class))))
+    (check (find-class 'condition))))
+
+;;; Code compiled before a generic function has a user's method doesn't
+;;; rely on what DEFKNOWN says of the function: not its type, nor that it
+;;; needn't be called for its effect.
+(defvar *not-a-stream-calls* nil)
+(defclass not-a-stream () ())
+(with-test (:name (:defknown generic-function))
+  (let ((value (checked-compile
+                '(lambda (x) (typep (input-stream-p x) 'boolean))))
+        (effect (checked-compile '(lambda (x) (input-stream-p x) nil)))
+        (x (make-instance 'not-a-stream)))
+    ;; Nor do the methods clobber a type.
+    (handler-bind ((warning #'error))
+      (eval '(defmethod input-stream-p ((x not-a-stream))
+              (push x *not-a-stream-calls*)
+              42))
+      (eval '(defmethod close ((x not-a-stream) &key abort)
+              (declare (ignore abort))
+              x)))
+    (assert (not (funcall value x)))
+    (setf *not-a-stream-calls* nil)
+    (funcall effect x)
+    (assert (equal *not-a-stream-calls* (list x)))))
+
+(with-test (:name (:system-class :source) :skipped-on :no-source-locs)
+  (dolist (name '(t stream sequence condition structure-object class))
+    (assert (sb-pcl::definition-source (find-class name)))))
+
 ;;; detection of multiple class options in defclass, reported by Bruno Haible
 (defclass option-class (standard-class)
   ((option :accessor cl-option :initarg :my-option)))

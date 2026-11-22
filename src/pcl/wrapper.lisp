@@ -32,20 +32,50 @@
 ;;; This is called in BRAID when we are making wrappers for classes
 ;;; whose slots are not initialized yet, and which may be built-in
 ;;; classes.
-(defun !boot-make-wrapper (length name &optional (bitmap +layout-all-tagged+))
-  (let ((found (find-classoid name nil)))
-    (cond
-     (found
-      (let ((layout (classoid-layout found)))
-        (aver layout)
-        layout))
-     (t
-       (make-layout (hash-layout-name name)
-                    (make-standard-classoid :name name)
-                    :length length
-                    :flags (logior +pcl-object-layout-flag+ +strictly-boxed-flag+)
-                    :bitmap bitmap
-                    :invalid nil)))))
+#+sb-xc-host
+(defun !boot-make-wrapper (length name &optional (bitmap sb-kernel::+layout-all-tagged+))
+  ;; T, FUNCTION, CONDITION, ... keep their classoid's layout.
+  (let ((found (sb-kernel:find-classoid name nil)))
+    (when (and found (not (typep found 'sb-kernel:standard-classoid)))
+      (return-from !boot-make-wrapper (sb-kernel:classoid-layout found))))
+  ;; (cross-pcl.lisp made CL's class names host types)
+  (unless (or (eq (cl:symbol-package name) (find-package "SB-XC"))
+              (cl:find-class name nil))
+    (define-bridge-class-type name))
+  ;; A meta-braid class takes over the classoid the cross-compiler has for
+  ;; it, which cross-compiled code may refer to.
+  (make-layout (hash-layout-name name)
+               (or (sb-kernel:find-classoid name nil)
+                   (sb-kernel:make-standard-classoid :name name))
+               :length length :bitmap bitmap :invalid nil
+               ;; as MAKE-WRAPPER's
+               :flags (logior sb-kernel::+pcl-object-layout-flag+
+                              sb-kernel::+strictly-boxed-flag+)))
+
+;;; Classoids for the meta-braid's classes, so that the cross-compiler knows
+;;; their names as types.  !BOOT-MAKE-WRAPPER completes them.
+#+sb-xc-host
+(labels ((layout-named (name)
+           (let ((classoid (find-classoid name nil)))
+             (if classoid
+                 (classoid-layout classoid)
+                 (let* ((supers (mapcar #'layout-named
+                                        (ecd-superclass-names (!early-class-definition name))))
+                        (inherits (remove-duplicates
+                                   (loop for super in supers
+                                         append (coerce (layout-inherits super) 'list)
+                                         collect super)
+                                   :from-end t))
+                        (classoid (make-standard-classoid :name name))
+                        (layout (make-layout (hash-layout-name name) classoid
+                                             :depthoid -1 :length 0 :invalid nil
+                                             :inherits (coerce inherits 'simple-vector))))
+                   (register-layout layout :invalidate nil) ; (its subclassoids)
+                   (setf (classoid-cell-classoid (find-classoid-cell name :create t)) classoid
+                         (info :type :kind name) :instance)
+                   layout)))))
+  (dolist (ecd *!early-class-definitions*)
+    (layout-named (ecd-class-name ecd))))
 
 ;;; In SBCL, as in CMU CL, the layouts (a.k.a wrappers) for built-in
 ;;; and structure classes already exist when PCL is initialized, so we
@@ -307,9 +337,7 @@
         (system    *the-class-system-class*)
         (frc       *the-class-forward-referenced-class*))
     (flet ((specializer->metatype (x)
-             (let* ((specializer-class (if (eq **boot-state** 'complete)
-                                           (specializer-class-or-nil x)
-                                           x))
+             (let* ((specializer-class (specializer-class-or-nil x))
                     (meta-specializer (class-of specializer-class)))
                (cond
                  ((eq x *the-class-t*) t)

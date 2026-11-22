@@ -23,9 +23,10 @@
 
 (in-package "SB-PCL")
 
-(!fix-early-generic-functions)
+(defmethod get-method ((generic-function standard-generic-function)
+                       qualifiers specializers &optional (errorp t))
+  (real-get-method generic-function qualifiers specializers errorp))
 
-(fmakunbound 'ensure-accessor)
 (defun ensure-accessor (fun-name) ; Make FUN-NAME exist as a GF if it doesn't
   (destructuring-bind (slot-name method) (cddr fun-name)
     (let ((reader-specializers (load-time-value (list (find-class 'slot-object)) t))
@@ -72,32 +73,51 @@
                                         lambda-list specializers
                                         initargs doc :slot-name slot-name)))))))
 
-(dolist (gf-name *!temporary-ensure-accessor-functions*)
-  ; (format t "~&Genericizing ~S~%" gf-name)
-  (fmakunbound gf-name)
-  (ensure-accessor gf-name))
+#+sb-xc-host (bridge-build-proper) ; (src/pcl/bridge-build.lisp)
 
-(setq sb-kernel::*defstruct-hooks* '(ensure-defstruct-class))
-(compute-standard-slot-locations)
-(dolist (s '(condition function structure-object))
-  (sb-kernel::do-subclassoids ((k v) (find-classoid s))
-    (declare (ignore v))
-    (find-class (classoid-name k))))
-(setq **boot-state** 'complete)
+;;; Before the top level forms that set them (DEFINE-COLD-INIT-GLOBAL)
+#-sb-xc-host
+(macrolet ((def ()
+             `(defun !pcl-globals-cold-init ()
+                ,@(loop for (name form) in (reverse *cold-init-globals*)
+                        collect `(setq ,name ,form))
+                (loop for (name . entries) in (shiftf *!genesis-table-entries* nil)
+                      do (loop for (key value) on entries by #'cddr
+                               do (setf (gethash key (symbol-value name)) value))))))
+  (def))
 
-;;; CLASS-PROTOTYPE for FUNCTION should not use ALLOCATE-INSTANCE.
-;;;
-(let ((class (find-class 'function)))
-  (setf (slot-value class 'prototype) #'identity))
+;;; What genesis can't write, after cold init's top level forms
+#-sb-xc-host
+(defun !finish-genesis-braid ()
+  (loop for (name nil nil nil prototype) in *built-in-classes*
+        do (setf (slot-value (find-class name) 'prototype) prototype))
+  ;; slot mappers, as when PCL makes a class
+  (dolist (s '(function structure-object))
+    (sb-kernel::do-subclassoids ((classoid layout) (find-classoid s))
+      (when (structure-class-p (find-class (classoid-name classoid)))
+        (sb-kernel::install-struct-slot-mapper layout))))
+  ;; DEFKNOWNs and FTYPEs don't hold for generic functions (NOTE-GF-SIGNATURE).
+  (dolist (name (shiftf *!genesis-generic-functions* nil))
+    (setf (info :function :type name) :generic-function
+          (info :function :where-from name) :defined-method
+          (info :function :info name) nil)
+    (let* ((gf (fdefinition name))
+           (mc (generic-function-method-combination gf)))
+      (unless (method-combination-%generic-functions mc)
+        (setf (slot-value mc '%generic-functions) (make-gf-hashset)))
+      (add-to-weak-hashset gf (method-combination-%generic-functions mc)))))
 
 ;;; consistency check: all our standard SLOT-VALUE-USING-CLASS methods are available
-;;; and distinct from each other.
+;;; and distinct from each other.  (On the host they are made as their file
+;;; is cross-compiled.)
+#-sb-xc-host
 (let (set)
   (dolist (type '(reader writer boundp makunbound))
     (dolist (fun '(standard-svuc-method structure-svuc-method condition-svuc-method))
       (pushnew (funcall fun type) set)))
   (assert (= (length set) 12)))
 
+#-sb-xc-host
 (dolist (symbol '(add-method allocate-instance class-name compute-applicable-methods
                   ensure-generic-function make-instance method-qualifiers
                   remove-method add-dependent add-direct-method add-direct-subclass
@@ -144,10 +164,3 @@
 (in-package "SB-KERNEL")
 (defun slot-object-p (x) (typep x '(or structure-object standard-object condition)))
 
-(flet ((set-predicate (classoid-name pred)
-         (let ((c (find-classoid classoid-name)))
-           (%instance-set c (get-dsd-index built-in-classoid predicate)
-                 pred))))
-  (set-predicate 't #'constantly-t)
-  (set-predicate 'random-class #'constantly-nil)
-  (set-predicate 'sb-pcl::slot-object #'slot-object-p))

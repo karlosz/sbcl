@@ -21,6 +21,45 @@
 
 (declaim (declaration explicit-check always-bound))
 
+;;; The cross-compiler's shadowed CLOS names (*PCL-SHADOWS*) are the host's.
+(eval-when (:compile-toplevel :load-toplevel :execute)
+(defun uncross-pcl-name (name)
+  (cond ((and (symbolp name) (eq (cl:symbol-package name) (find-package "SB-XC"))
+              (member (symbol-name name) sb-cold::*pcl-shadows* :test #'string=))
+         (find-symbol (symbol-name name) "CL"))
+        ((consp name) (mapcar #'uncross-pcl-name name))
+        (t name))))
+;;; The cross-compiler's generic functions and methods are the host's.
+;;; PCL's own are recorded for bridge PCL (BRIDGE-BUILD-PROPER).
+(defvar sb-cold::*bridge-record* nil) ; (kind . form), latest first
+(defun sb-pcl::!host-load-record (kind form)
+  `(push '(,kind . ,form) sb-cold::*bridge-record*))
+;;; While bridge PCL runs, these are PCL's own macros (boot.lisp).
+(eval-when (:compile-toplevel :load-toplevel :execute) ; (used in this file)
+  (defvar sb-pcl::*bridge-running* nil))
+(defun pcl-expansion (form env)
+  (declare (notinline sb-int:info)) ; (globaldb's is later)
+  (funcall (sb-int:info :function :macro-function (car form)) form env))
+(defmacro sb-xc:defgeneric (&whole form name &rest rest &environment env)
+  (cond (sb-pcl::*bridge-running* (pcl-expansion form env))
+        ((eq *package* (find-package "SB-PCL"))
+         (sb-pcl::!host-load-record :generic-function form))
+        (t `(cl:defgeneric ,(uncross-pcl-name name) ,@rest))))
+(defmacro sb-xc:defmethod (&whole form name &rest rest &environment env)
+  (when sb-pcl::*bridge-running*
+    (return-from sb-xc:defmethod (pcl-expansion form env)))
+  (when (eq *package* (find-package "SB-PCL"))
+    (return-from sb-xc:defmethod (sb-pcl::!host-load-record :method form)))
+  (let* ((qualifiers (loop while (and rest (atom (car rest))) collect (pop rest)))
+         (lambda-list (pop rest)))
+    `(cl:defmethod ,(uncross-pcl-name name) ,@qualifiers
+       ,(let ((rest (member-if (lambda (p) (member p cl:lambda-list-keywords)) lambda-list)))
+          (append (mapcar (lambda (p)
+                            (if (consp p) (list (first p) (uncross-pcl-name (second p))) p))
+                          (ldiff lambda-list rest))
+                  rest))
+       ,@rest)))
+
 ;;; CMUCL warns about NIL not being an integer
 #+host-quirks-cmu
 (declaim (notinline position position-if position-if-not))
@@ -41,6 +80,13 @@
        ,@doc)))
 
 (defmacro define-load-time-global (&rest args) `(defvar ,@args))
+
+;;; (PCL's only)
+(defmacro sb-xc:define-method-combination (&whole form &rest args &environment env)
+  (declare (ignore args))
+  (if sb-pcl::*bridge-running*
+      (pcl-expansion form env)
+      (sb-pcl::!host-load-record :method-combination form)))
 
 (defmacro sb-xc:defconstant (&rest args)
   `(eval-when (:compile-toplevel :load-toplevel :execute)

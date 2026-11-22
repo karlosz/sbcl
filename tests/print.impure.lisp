@@ -891,3 +891,8 @@ there"))))
     (assert (string= (funcall fun 1.0d0) "100.d-2"))
     (assert (string= (apply (car form) (append (cdr form) (list 1.0))) "100.e-2"))
     (assert (string= (apply (car form) (append (cdr form) (list 1.0d0))) "100.d-2"))))
+
+;;; Backtraces show these.
+(with-test (:name :print-null-lexenv)
+  (assert (string= (princ-to-string (sb-kernel:make-null-lexenv))
+                   "#<NULL-LEXENV>")))

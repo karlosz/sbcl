@@ -429,7 +429,8 @@ protocol. Interface subject to change."))
 
 (defgeneric make-specializer-form-using-class
     (proto-generic-function proto-method specializer-name environment)
-  (:method-combination or)
+  ;; (the meta-braid's OR, which class-init.lisp made)
+  (:method-combination or :most-specific-first)
   (:documentation
    "Return a form which, when evaluated in the lexical environment
 described by ENVIRONMENT, parses the specializer SPECIALIZER-NAME and

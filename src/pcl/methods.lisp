@@ -230,7 +230,7 @@
       (errorp (error "No generic function named ~S." name))
       (t nil))))
 
-(defun real-add-named-method (generic-function-name qualifiers
+(defun add-named-method (generic-function-name qualifiers
                               specializers lambda-list &rest other-initargs)
   (let* ((existing-gf (find-generic-function generic-function-name nil))
          (generic-function
@@ -368,7 +368,6 @@
 
 (defmethod generic-function-argument-precedence-order
     ((gf standard-generic-function))
-  (aver (eq **boot-state** 'complete))
   (loop with arg-info = (gf-arg-info gf)
         with lambda-list = (arg-info-lambda-list arg-info)
         for argument-position in (arg-info-precedence arg-info)
@@ -380,6 +379,8 @@
 (defmethod gf-fast-method-function-p ((gf standard-generic-function))
   (gf-info-fast-mf-p (slot-value gf 'arg-info)))
 
+#-sb-xc-host
+(progn
 (defun add-to-weak-hashset (key set)
   (hashset-insert-if-absent set key #'identity)) ; implicitly locks
 (defun remove-from-weak-hashset (key set)
@@ -388,6 +389,14 @@
 (defun weak-hashset-memberp (key set)
   (with-system-mutex ((hashset-mutex set))
     (hashset-find set key)))
+)
+#+sb-xc-host
+(progn
+(defun add-to-weak-hashset (key set) (pushnew key (host-gf-hashset-members set)))
+(defun remove-from-weak-hashset (key set)
+  (setf (host-gf-hashset-members set) (remove key (host-gf-hashset-members set))))
+(defun weak-hashset-memberp (key set) (member key (host-gf-hashset-members set)))
+)
 
 (defmethod initialize-instance :after ((gf standard-generic-function)
                                        &key (lambda-list nil lambda-list-p)
@@ -437,11 +446,6 @@
         (map-dependents gf (lambda (dependent)
                              (apply #'update-dependent gf dependent args)))))))
 
-(defun set-methods (gf methods)
-  (setf (generic-function-methods gf) nil)
-  (loop (when (null methods) (return gf))
-        (real-add-method gf (pop methods) methods)))
-
 (define-condition new-value-specialization (reference-condition error)
   ((%method :initarg :method :reader new-value-specialization-method))
   (:report
@@ -457,11 +461,11 @@
 (defgeneric values-for-add-method (gf method)
   (:method ((gf standard-generic-function) (method standard-method))
     ;; KLUDGE: Just a single generic dispatch, and everything else
-    ;; comes from permutation vectors. Would be nicer to define
-    ;; REAL-ADD-METHOD with a proper method so that we could efficiently
-    ;; use SLOT-VALUE there.
+    ;; comes from permutation vectors. Would be nicer to specialize
+    ;; ADD-METHOD's method so that we could efficiently use SLOT-VALUE
+    ;; there.
     ;;
-    ;; Optimization note: REAL-ADD-METHOD has a lot of O(N) stuff in it (as
+    ;; Optimization note: ADD-METHOD has a lot of O(N) stuff in it (as
     ;; does PCL as a whole). It should not be too hard to internally store
     ;; many of the things we now keep in lists as either purely functional
     ;; O(log N) sets, or --if we don't mind the memory cost-- using
@@ -526,9 +530,10 @@
            ;; don't, however this branch should never be reached because the
            ;; info only stores :GENERIC-FUNCTION when methods are loaded.
            ;; Maybe AVER that it does not happen?
-           (sb-c::ftype-from-definition name)))))
+           #+sb-xc-host (specifier-type 'function) ; (the default's, which has no definition)
+           #-sb-xc-host (sb-c::ftype-from-definition name)))))
 
-(defun real-add-method (generic-function method &optional skip-dfun-update-p)
+(defmethod add-method ((generic-function standard-generic-function) (method method))
   (flet ((similar-lambda-lists-p (old-method new-lambda-list)
            (binding* (((a-llks a-nreq a-nopt)
                        (analyze-lambda-list (method-lambda-list old-method)))
@@ -619,11 +624,10 @@
                               (not (short-method-combination-qualifier-p
                                     type-name (car qualifiers)))))
                      (invalid)))))
-              (unless skip-dfun-update-p
-                (update-ctors 'add-method
-                              :generic-function generic-function
-                              :method method)
-                (update-dfun generic-function))
+              (update-ctors 'add-method
+                            :generic-function generic-function
+                            :method method)
+              (update-dfun generic-function)
               (defer-ftype-computation generic-function)
               (map-dependents generic-function
                               (lambda (dep)
@@ -633,7 +637,8 @@
           (error c)))))
   generic-function)
 
-(defun real-remove-method (generic-function method)
+(defmethod remove-method
+    ((generic-function standard-generic-function) (method method))
   (when (eq generic-function (method-generic-function method))
     (flush-effective-method-cache generic-function)
     (let ((lock (gf-lock generic-function)))
@@ -677,17 +682,6 @@
    generic-function
    (types-from-args generic-function classes 'class-eq)))
 
-(defun !proclaim-incompatible-superclasses (classes)
-  (setq classes (mapcar (lambda (class)
-                          (if (symbolp class)
-                              (find-class class)
-                              class))
-                        classes))
-  (dolist (class classes)
-    (dolist (other-class classes)
-      (unless (eq class other-class)
-        (pushnew other-class (class-incompatible-superclass-list class) :test #'eq)))))
-
 (defun superclasses-compatible-p (class1 class2)
   (let ((cpl1 (cpl-or-nil class1))
         (cpl2 (cpl-or-nil class2)))
@@ -696,26 +690,33 @@
         (when (memq ic cpl2)
           (return-from superclasses-compatible-p nil))))))
 
-(mapc
- #'!proclaim-incompatible-superclasses
- '(;; superclass class
-   (system-class std-class structure-class) ; direct subclasses of pcl-class
-   (standard-class funcallable-standard-class)
-   ;; superclass metaobject
-   (class eql-specializer class-eq-specializer method method-combination
-    generic-function slot-definition)
-   ;; metaclass built-in-class
-   (number sequence character           ; direct subclasses of t, but not array
-    standard-object structure-object)   ;                        or symbol
-   (number array character symbol       ; direct subclasses of t, but not
-    standard-object structure-object)   ;                        sequence
-   (complex float rational)             ; direct subclasses of number
-   (integer ratio)                      ; direct subclasses of rational
-   (list vector)                        ; direct subclasses of sequence
-   (cons null)                          ; direct subclasses of list
-   (string bit-vector)                  ; direct subclasses of vector
-   ))
 
+;;; Each class of each list is incompatible with the others: no class has
+;;; two of them as superclasses
+#+sb-xc-host ; (genesis writes the result)
+(defun !proclaim-incompatible-classes ()
+  (dolist (names '(;; superclass class
+                   (system-class std-class structure-class) ; direct subclasses of pcl-class
+                   (standard-class funcallable-standard-class)
+                   ;; superclass metaobject
+                   (class eql-specializer class-eq-specializer method method-combination
+                    generic-function slot-definition)
+                   ;; metaclass built-in-class
+                   (number sequence character ; direct subclasses of t, but not array
+                    standard-object structure-object) ;                  or symbol
+                   (number array character symbol ; direct subclasses of t, but not
+                    standard-object structure-object) ;                  sequence
+                   (complex float rational) ; direct subclasses of number
+                   (integer ratio)          ; direct subclasses of rational
+                   (list vector)            ; direct subclasses of sequence
+                   (cons null)              ; direct subclasses of list
+                   (string bit-vector)))    ; direct subclasses of vector
+    (let ((classes (mapcar #'find-class names)))
+      (dolist (class classes)
+        (dolist (other-class classes)
+          (unless (eq class other-class)
+            (pushnew other-class (class-incompatible-superclass-list class) :test #'eq)))))))
+
 (defmethod same-specializer-p ((specl1 specializer) (specl2 specializer))
   (eql specl1 specl2))
 
@@ -793,7 +794,7 @@
     (method-plist-value (car methods) :constant-value)))
 
 (defun default-secondary-dispatch-function (generic-function)
-  (lambda (&rest args)
+  (template-lambda (default-secondary-dispatch) (generic-function) (&rest args)
     (let ((methods (compute-applicable-methods generic-function args)))
       (if methods
           (let ((emf (get-effective-method-function generic-function
@@ -804,7 +805,9 @@
 (define-load-time-global *std-cam-methods* nil)
 
 (defun compute-applicable-methods-emf (generic-function)
-  (if (eq **boot-state** 'complete)
+  ;; Without methods (yet), COMPUTE-APPLICABLE-METHODS can only be the
+  ;; standard one.
+  (if (generic-function-methods (fdefinition 'compute-applicable-methods))
       (let* ((cam (fdefinition 'compute-applicable-methods))
              (cam-methods (compute-applicable-methods-using-types
                            cam (list `(eql ,generic-function) t))))
@@ -851,12 +854,11 @@
   (update-gf-simple-accessor-type gf))
 
 (defun update-c-a-m-gf-info (gf)
-  (unless (early-gf-p gf)
-    (multiple-value-bind (c-a-m-emf std-p)
-        (compute-applicable-methods-emf gf)
-      (let ((arg-info (gf-arg-info gf)))
-        (setf (gf-info-static-c-a-m-emf arg-info) c-a-m-emf)
-        (setf (gf-info-c-a-m-emf-std-p arg-info) std-p)))))
+  (multiple-value-bind (c-a-m-emf std-p)
+      (compute-applicable-methods-emf gf)
+    (let ((arg-info (gf-arg-info gf)))
+      (setf (gf-info-static-c-a-m-emf arg-info) c-a-m-emf)
+      (setf (gf-info-c-a-m-emf-std-p arg-info) std-p))))
 
 (defun update-gf-simple-accessor-type (gf)
   (let ((arg-info (gf-arg-info gf)))
@@ -1593,20 +1595,20 @@
         (aver (null dfun-state)))
       (typecase dfun-state
         (null
-         (when (eq gf (load-time-value #'compute-applicable-methods t))
+         (when (eq gf #'compute-applicable-methods)
            (update-all-c-a-m-gf-info gf))
-         (cond ((eq gf (load-time-value #'slot-value-using-class t))
+         (cond ((eq gf #'slot-value-using-class)
                 (update-slot-value-gf-info gf 'reader)
-                #'slot-value-using-class-dfun)
-               ((eq gf (load-time-value #'(setf slot-value-using-class) t))
+                (!global-function slot-value-using-class-dfun))
+               ((eq gf #'(setf slot-value-using-class))
                 (update-slot-value-gf-info gf 'writer)
-                #'setf-slot-value-using-class-dfun)
-               ((eq gf (load-time-value #'slot-boundp-using-class t))
+                (!global-function setf-slot-value-using-class-dfun))
+               ((eq gf #'slot-boundp-using-class)
                 (update-slot-value-gf-info gf 'boundp)
-                #'slot-boundp-using-class-dfun)
-               ((eq gf (load-time-value #'slot-makunbound-using-class t))
+                (!global-function slot-boundp-using-class-dfun))
+               ((eq gf #'slot-makunbound-using-class)
                 (update-slot-value-gf-info gf 'makunbound)
-                #'slot-makunbound-using-class-dfun)
+                (!global-function slot-makunbound-using-class-dfun))
                ;; KLUDGE: PRINT-OBJECT is not a special-case in the sense
                ;; of having a desperately special discriminating function.
                ;; However, it is important that the machinery for printing
@@ -1624,13 +1626,9 @@
                          (multiple-value-bind (dfun cache info)
                              (make-caching-dfun gf (copy-cache initial-print-object-cache))
                            (set-dfun gf dfun cache info)))
-                        ;; the relevant PRINT-OBJECT methods get defined
-                        ;; late, by delayed DEFMETHOD.  We mustn't cache
-                        ;; the effective method for our classes earlier
-                        ;; than the relevant PRINT-OBJECT methods are
-                        ;; defined...
-                        ((boundp '*!delayed-defmethod-args*)
-                         (make-initial-dfun gf))
+                        ;; (only the target has all these methods)
+                        #+sb-xc-host
+                        (t (make-initial-dfun gf))
                         (t (multiple-value-bind (dfun cache info)
                                (make-final-dfun-internal
                                 gf
@@ -1640,8 +1638,9 @@
                                           sb-kernel::alien-stack-exhausted
                                           sb-kernel::heap-exhausted-error
                                           restart)))
+                             ;; (a final dfun may have no cache)
                              (setq initial-print-object-cache cache)
-                             (set-dfun gf dfun (copy-cache cache) info))))))
+                             (set-dfun gf dfun (and cache (copy-cache cache)) info))))))
                ((gf-precompute-dfun-and-emf-p (slot-value gf 'arg-info))
                 (make-final-dfun gf))
                (t
@@ -1693,9 +1692,7 @@
 
 (defmethod function-keywords ((method standard-method))
   (multiple-value-bind (llks nreq nopt keywords)
-      (analyze-lambda-list (if (consp method)
-                               (early-method-lambda-list method)
-                               (method-lambda-list method)))
+      (analyze-lambda-list (method-lambda-list method))
     (declare (ignore nreq nopt))
     (values keywords (ll-kwds-allowp llks))))
 
@@ -1720,7 +1717,7 @@
            (canonize (k)
              (multiple-value-bind (kw var)
                  (parse-key-arg-spec k)
-               (if (and (eql (symbol-package kw) *keyword-package*)
+               (if (and (eql (cl:symbol-package kw) *keyword-package*)
                         (string= kw var))
                    var
                    (list (list kw var))))))
@@ -1748,7 +1745,7 @@
   (flet ((canonize (k)
            (multiple-value-bind (kw var)
                (parse-key-arg-spec k)
-             (if (and (eql (symbol-package kw) *keyword-package*)
+             (if (and (eql (cl:symbol-package kw) *keyword-package*)
                       (string= kw var))
                  var
                  (list (list kw var))))))

@@ -1460,6 +1460,11 @@ NOTE: This interface is experimental and subject to change."
   (def-constantly-fun constantly-nil nil)
   (def-constantly-fun constantly-0 0))
 
+(defun ordered-union (list1 list2)
+  (append (remove-if (lambda (x) (member x list2))
+                     list1)
+          list2))
+
 (in-package "SB-KERNEL")
 
 (declaim (inline fp-zero-p))

@@ -449,6 +449,16 @@
 
 ;;;; main entries to object dumping
 
+#+sb-xc-host
+(progn
+;;; Dumps an object the dumper otherwise wouldn't and returns true, or
+;;; returns false.  While it is set, lists share no structure.
+(defvar *xc-dump-object* nil)
+;;; A constant dumped by calling FUNCTION on the fasl-output, which leaves
+;;; its value on the stack (bridge-dump.lisp)
+(cl:defstruct (deferred-dump (:constructor make-deferred-dump (function)) (:copier nil))
+  (function nil :type function :read-only t)))
+
 ;;; This function deals with dumping objects that are complex enough
 ;;; so that we want to cache them in the table, rather than repeatedly
 ;;; dumping them. If the object is in the EQ-TABLE, then we push it,
@@ -462,11 +472,17 @@
     (cond ((fixnump index)
            (dump-push index file))
           ((cdr-similarity-p index file))
+          #+sb-xc-host
+          ((deferred-dump-p x) (funcall (deferred-dump-function x) file))
+          ;; (bridge-dump.lisp)
+          #+sb-xc-host
+          ((and *xc-dump-object* (funcall *xc-dump-object* x file)))
           (t
            (typecase x
              (symbol (dump-symbol x file))
              (list
-              (cond ((not (coalesce-tree-p x))
+              (cond ((or #+sb-xc-host *xc-dump-object* ; (no sharing)
+                         (not (coalesce-tree-p x)))
                      (dump-list x file)
                      (eq-save-object x file))
                     ((not (similar-check-table x file))
@@ -480,6 +496,11 @@
               (aver (not (classoid-p x)))
               (dump-object 'values-specifier-type file)
               (dump-object (type-specifier x) file)
+              (dump-fop 'fop-funcall file 1))
+             #+sb-xc-host
+             (sb-kernel::classoid-cell
+              (dump-object 'find-classoid-cell file)
+              (dump-object (sb-kernel:classoid-cell-name x) file)
               (dump-fop 'fop-funcall file 1))
              (instance
               (multiple-value-bind (slot-names slot-names-p)
@@ -567,6 +588,8 @@
          (if x
              (dump-non-immediate-object x file)
              (dump-fop 'fop-empty-list file)))
+        #+sb-xc-host
+        ((unbound-marker-p x) (dump-fop 'fop-misc-trap file)) ; (the target's)
         ((symbolp x)
          (if (eq x t)
              (dump-fop 'fop-truth file)
@@ -646,6 +669,14 @@
     (aver handle)
     (dump-push handle file)
     (dump-fop 'fop-funcall file 0))
+  (dump-pop file))
+
+;;; ... or a global variable's value, which genesis may know already
+#+sb-xc-host
+(defun fasl-dump-load-time-global-value (name file)
+  (dump-object 'symbol-global-value file)
+  (dump-object name file)
+  (dump-fop 'fop-funcall file 1)
   (dump-pop file))
 
 ;;; Return T iff CONSTANT has already been dumped. It's been dumped if
@@ -815,12 +846,15 @@
 ;;; Otherwise, we recursively call the dumper to dump the current
 ;;; element.
 (defun dump-list (list file &optional coalesce)
-  (aver (and list
-             (not (gethash list (fasl-output-circularity-table file)))))
   (let ((circ (fasl-output-circularity-table file)))
-    (flet ((cdr-circularity (obj n)
-             ;; COALESCE means there's no cycles
-             (let ((ref (gethash obj circ)))
+    (labels ((circularity (obj)
+               ;; the list being dumped that OBJ is a cons of, if not done
+               (let ((ref (gethash obj circ)))
+                 (and ref
+                      (not (fixnump (gethash ref (fasl-output-eq-table file))))
+                      ref)))
+             (cdr-circularity (obj n)
+             (let ((ref (circularity obj)))
                (when ref
                  (push (make-circularity :type :rplacd
                                          :object list
@@ -830,6 +864,7 @@
                        *circularities-detected*)
                  (terminate-undotted-list n file)
                  t))))
+      (aver (and list (not (circularity list))))
       (do* ((l list (cdr l))
             (n 0 (1+ n)))
            ((atom l)
@@ -845,11 +880,15 @@
           (return))
 
         ;; if this CONS is EQ to some other object we have already
-        ;; dumped, dump a reference to that instead.
+        ;; dumped, dump a reference to that instead -- but not a tail of a
+        ;; bridge PCL list, whose sharing depends on the host.
         (let* ((table (if coalesce
                           (fasl-output-similar-table file)
                           (fasl-output-eq-table file)))
-               (index (gethash l table)))
+               (share (or coalesce (zerop n)
+                          #+sb-xc-host (not *xc-dump-object*)
+                          #-sb-xc-host t))
+               (index (and share (gethash l table))))
           (cond ((fixnump index)
                  (dump-push index file)
                  (terminate-dotted-list n file)
@@ -861,15 +900,16 @@
 
           ;; put an entry for this cons into the fasl output cons table,
           ;; for the benefit of dumping later constants
-          (let ((index (cons list n)))
-            (setf (gethash l (fasl-output-eq-table file)) index)
-            (when coalesce
-              (setf (gethash l (fasl-output-similar-table file)) index))))
+          (when share
+            (let ((index (cons list n)))
+              (setf (gethash l (fasl-output-eq-table file)) index)
+              (when coalesce
+                (setf (gethash l (fasl-output-similar-table file)) index)))))
 
         (setf (gethash l circ) list)
 
         (let* ((obj (car l))
-               (ref (gethash obj circ)))
+               (ref (circularity obj)))
           (cond (ref
                  (push (make-circularity :type :rplaca
                                          :object list
@@ -1318,6 +1358,24 @@
   (dump-fop 'fop-alter-code file offset)
   (values))
 
+;;; For each value ENTRY closes over, in IR2-CONVERT-ENCLOSE's order, which
+;;; of its template's variables it is: those in its name, or for a cold
+;;; compile's closure, its maker's parameters (SB-PCL::BRIDGE-COLD-COMPILE)
+#+sb-xc-host
+(defun template-closure-positions (component entry)
+  (let* ((xep (the clambda (find entry (component-lambdas component) :key #'leaf-info)))
+         (name (entry-info-name entry))
+         (vars (if (eq (second name) :cold-compile)
+                   (second (cdr (assoc (butlast name) sb-pcl::*bridge-cold-compiles*
+                                       :test #'equal)))
+                   (second name))))
+    (map 'simple-vector
+         (lambda (what)
+           (or (and (lambda-var-p what) (not (lambda-var-indirect what))
+                    (position (leaf-source-name what) vars))
+               (bug "~S closes over ~S" name what)))
+         (environment-closure (get-lambda-environment xep)))))
+
 ;;; Dump the code, constants, etc. for component.
 (defun fasl-dump-component (component assembly file)
   (declare (type component component))
@@ -1341,25 +1399,23 @@
         ;; When cross compiling, if the entry is a DEFUN, then we also
         ;; dump a FOP-FSET so that the cold loader can instantiate the
         ;; definition at cold-load time, allowing forward references
-        ;; to functions in top-level forms. If the entry is a
-        ;; DEFMETHOD, we dump a FOP-MSET so that the cold loader
-        ;; recognizes the method definition.
+        ;; to functions in top-level forms.
         #+sb-xc-host
         (let ((name (entry-info-name entry)))
           (cond ((legal-fun-name-p name)
                  (dump-object name file)
                  (dump-push entry-handle file)
                  (dump-fop 'fop-fset file))
-                ((and (listp name)
-                      (eq (first name) 'sb-pcl::fast-method))
-                 (let ((method (second name))
-                       (qualifiers (butlast (cddr name)))
-                       (specializers (first (last name))))
-                   (dump-object method file)
-                   (dump-object qualifiers file)
-                   (dump-object specializers file)
-                   (dump-push entry-handle file)
-                   (dump-fop 'fop-mset file)))))
+                ((typep name '(cons (member sb-pcl::fast-method sb-pcl::template
+                                            sb-kernel::condition-report)))
+                 ;; bridge PCL refers to it by name and genesis makes its
+                 ;; closures
+                 (dump-object 'sb-fasl::cold-bridge-op file)
+                 (dump-object :function file)
+                 (dump-object name file)
+                 (dump-object (template-closure-positions component entry) file)
+                 (dump-push entry-handle file)
+                 (dump-fop 'fop-funcall-for-effect file 4))))
         (setf (gethash entry (fasl-output-entry-table file)) entry-handle)
         (let ((old (gethash entry (fasl-output-patch-table file))))
           (when old
@@ -1472,7 +1528,7 @@
   (let ((circ (fasl-output-circularity-table file)))
     (dolist (slot-name slot-names)
       (if (slot-boundp object slot-name)
-          (let* ((value (slot-value object slot-name))
+          (let* ((value (cl:slot-value object slot-name))
                  (ref (gethash value circ)))
             (cond (ref
                    (push (make-circularity :type :slot-set
@@ -1487,7 +1543,7 @@
                    (sub-dump-object value file))))
           (dump-fop 'fop-misc-trap file))
       (sub-dump-object slot-name file)))
-  (sub-dump-object (class-name (class-of object)) file)
+  (sub-dump-object (cl:class-name (cl:class-of object)) file)
   (dump-fop 'fop-instance file (length slot-names)))
 
 ;;;; code coverage

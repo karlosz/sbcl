@@ -673,6 +673,9 @@
 (defmacro compact-fsc-instance-hash (fin)
   `(sap-ref-32 (int-sap (get-lisp-obj-address ,fin))
                (+ (ash 3 word-shift) 4 (- fun-pointer-lowtag))))
+;;; ... the two words of those instructions, as genesis writes them too
+(defconstant funinstance-prologue-word0 #xFF00000009058B48)
+(defconstant funinstance-prologue-word1 #x00000000BB90FD60)
 
 (eval-when (:compile-toplevel)
   (let ((locs (sb-c::sc-locations (gethash 'any-reg sb-c:*backend-sc-names*))))

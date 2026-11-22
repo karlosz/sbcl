@@ -152,3 +152,31 @@
    `(lambda (x)
       (find-class x))
    (('(t)) (condition 'sb-kernel::illegal-class-name-error))))
+
+;;; The prototypes PCL gives the system classes (T has none)
+(with-test (:name :system-class-prototypes)
+  (assert (not (slot-boundp (find-class 't) 'sb-pcl::prototype)))
+  (assert (typep (sb-mop:class-prototype (find-class 'sequence)) 'sequence))
+  (dolist (c (sb-vm:list-allocated-objects :all
+                                           :test (lambda (x) (typep x 'sb-pcl::system-class))))
+    (when (slot-boundp c 'sb-pcl::prototype)
+      (assert (typep (slot-value c 'sb-pcl::prototype) c)))))
+
+;;; Where PCL's definitions are, as on any Lisp: classes, generic
+;;; functions, and the accessor methods of the classes' slots
+(with-test (:name :pcl-definition-sources)
+  (flet ((file (x)
+           (sb-c:definition-source-location-namestring (sb-pcl::definition-source x))))
+    (assert (search "DEFS.LISP" (file (find-class 'standard-class))))
+    (assert (search "DEFS.LISP" (file (find-method #'sb-mop:class-slots ()
+                                                   (list (find-class 'sb-pcl::slot-class))))))
+    (assert (search "GENERIC-FUNCTIONS.LISP" (file #'add-method)))
+    (assert (search "PRINT-OBJECT.LISP" (file #'print-object)))
+    (assert (search "GRAY-STREAMS-CLASS.LISP" (file (find-class 'sb-gray:fundamental-stream))))))
+
+;;; A system method's function knows its method, for NO-NEXT-METHOD.
+(with-test (:name :no-next-method-of-system-method)
+  (let ((method (find-method #'documentation '(:around)
+                             (list (find-class t) (find-class t)))))
+    (assert-error (funcall (sb-mop:method-function method) '(car function) nil)
+                  sb-pcl::no-next-method-error)))

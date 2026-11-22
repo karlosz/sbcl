@@ -107,6 +107,7 @@
 (declaim (inline cache-key-p))
 (defun cache-key-p (thing) (%instancep thing))
 
+#-sb-xc-host
 (defmethod print-object ((cache cache) stream)
   (let* ((vector (cache-vector cache))
          (used (loop for i from 0 by (cache-line-size cache) below (length vector)
@@ -179,7 +180,7 @@
 ;;; Perhaps we can dynamically optimize the mixing by picking bits that work
 ;;; best for the set of keys in the cache.
 (declaim (inline compute-cache-index))
-(export 'compute-cache-index) ; for a test
+#-sb-xc-host (export 'compute-cache-index) ; for a test
 (defun compute-cache-index (cache layouts)
   (macrolet ((fetch-hash (x)
                `(let ((hash (layout-clos-hash ,x)))
@@ -315,7 +316,7 @@
        ;; by one of the two fixed key-count cases. I'm not sure it matters.
        (t
         (flet ((matchp (base layout-list)
-                 (declare (optimize (sb-c::type-check 0)))
+                 #-sb-xc-host (declare (optimize (sb-c::type-check 0)))
                  (loop for offset of-type index from 0 below key-count
                        always (eq (svref vector (truly-the index (+ base offset)))
                                   (pop layout-list)))))
@@ -393,12 +394,11 @@
      (declare (fixnum ,var))
      ,@body))
 
-(define-load-time-global *pcl-misc-random-state* (make-random-state))
+(define-cold-init-global *pcl-misc-random-state* (make-random-state))
 
 (declaim (inline random-fixnum))
 (defun random-fixnum ()
-  (random (1+ most-positive-fixnum)
-          (load-time-value *pcl-misc-random-state*)))
+  (random (1+ most-positive-fixnum) *pcl-misc-random-state*))
 
 ;;; Lambda which executes its body (or not) randomly. Used to drop
 ;;; random cache entries.
@@ -492,13 +492,12 @@
         ;; wrapped around
         (return-from cache-has-invalid-entries-p nil)))))
 
-(defun hash-table-to-cache (table &key value key-count)
+;;; (of CLASSES, TABLE's keys, in their order, not the hash table's)
+(defun hash-table-to-cache (table classes &key value key-count)
   (let ((cache (make-cache :key-count key-count :value value
                            :size (hash-table-count table))))
-    (maphash (lambda (class value)
-               (setq cache (fill-cache cache (class-wrapper class) value)))
-             table)
-    cache))
+    (dolist (class classes cache)
+      (setq cache (fill-cache cache (class-wrapper class) (gethash class table))))))
 
 ;;; Inserts VALUE to CACHE keyd by LAYOUTS. Expands the cache if
 ;;; necessary, and returns the new cache.

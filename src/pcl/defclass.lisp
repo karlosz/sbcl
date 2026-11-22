@@ -84,6 +84,33 @@
    (lambda ()
      (%%compiler-defclass name readers writers slots))))
 
+;;; Parts of DEFINE-CONDITION's expansion.  When cross-compiling, bridge PCL
+;;; makes the condition and only its report function is compiled.
+(defun condition-initfunction (form)
+  #-sb-xc-host `#'(lambda () ,form)
+  #+sb-xc-host `(sb-pcl::host-initfunction ',form (lambda () ,form)))
+#-sb-xc-host
+(defun condition-definition-forms (name compile-time definition report)
+  `(,@compile-time
+    ,definition
+    ;; This needs to be after %DEFINE-CONDITION in case :REPORT
+    ;; is a lambda referring to condition slot accessors:
+    ;; they're not proclaimed as functions before it has run if
+    ;; we're under EVAL or loaded as source.
+    (%set-condition-report ',name ,report)))
+#+sb-xc-host
+(defun condition-definition-forms (name compile-time definition report)
+  (declare (ignore compile-time))
+  (aver *top-level-form-p*)
+  `((eval-when (:compile-toplevel)
+      (sb-pcl::evaluate-definition
+       '(progn ,definition
+               (%set-condition-report
+                ',name ,(and report
+                             `(sb-pcl::make-host-function
+                               '(condition-report ,name) nil #'error))))))
+    ,@(and report (list report))))
+
 (in-package "SB-PCL")
 
 ;;;; DEFCLASS macro and close personal friends
@@ -101,6 +128,14 @@
 (declaim (ftype function class-direct-slots))
 (declaim (ftype (function (t t t) (values cons t t t &optional)) make-structure-class-defstruct-form))
 
+(declaim (inline bridge-class-p))
+(defun bridge-class-p (name)
+  (declare (ignorable name))
+  #+sb-xc-host
+  (and (cross-compiling-p)
+       (let ((cell (sb-kernel:find-classoid-cell name)))
+         (and cell (sb-kernel:classoid-cell-pcl-class cell) t))))
+
 ;;; Like the DEFMETHOD macro, the expansion of the DEFCLASS macro is
 ;;; fixed. DEFCLASS always expands into a call to LOAD-DEFCLASS. Until
 ;;; the meta-braid is set up, LOAD-DEFCLASS has a special definition
@@ -112,6 +147,10 @@
 ;;; installed by the file std-class.lisp
 (sb-xc:defmacro defclass (&environment env name direct-superclasses direct-slots &rest options)
   (check-class-name name nil)
+  ;; If bridge PCL has the class already, there is nothing to compile.
+  (when (bridge-class-p name)
+    (return-from defclass
+      `(eval-when (:compile-toplevel) (note-bridge-source ',name))))
   (let ((expansion-state (make-array 4 :initial-element nil)))
     ;; FIXME: It would be nice to collect all errors from the
     ;; expansion of a defclass and signal them in a single go.
@@ -126,7 +165,7 @@
             ;; DEFSTRUCT-P should be true if the class is defined
             ;; with a metaclass STRUCTURE-CLASS, so that a DEFSTRUCT
             ;; is compiled for the class.
-            (defstruct-p (and (eq **boot-state** 'complete)
+            (defstruct-p (and (pcl-ready-p)
                               (let ((mclass (find-class metaclass nil)))
                                 (and mclass
                                      (*subtypep
@@ -190,7 +229,11 @@
                     ',*readers-for-this-defclass*
                     ',*writers-for-this-defclass*
                     ',*slot-names-for-this-defclass*))
-                 ,defclass-form)))))))
+                 ,(cond ((cross-compiling-p) ; (bridge PCL's)
+                         (aver sb-kernel:*top-level-form-p*)
+                         `(eval-when (:compile-toplevel)
+                            (bridge-defclass ',name ',defclass-form)))
+                        (t defclass-form)))))))))
 
 (defun canonize-defclass-options (expansion-state class-name options)
   (declare (type (simple-vector 4) expansion-state))
@@ -339,17 +382,21 @@
   (cond ((and (or (eq initform t)
                   (equal initform ''t))
               (eq type t))
-         '(function constantly-t))
+         #-sb-xc-host '(function constantly-t)
+         #+sb-xc-host '(host-global-function 'constantly-t))
         ((and (or (eq initform nil)
                   (equal initform ''nil))
               (eq type t))
-         '(function constantly-nil))
+         #-sb-xc-host '(function constantly-nil)
+         #+sb-xc-host '(host-global-function 'constantly-nil))
         ((and (or (eql initform 0)
                   (equal initform ''0))
               (eq type t))
-         '(function constantly-0))
+         #-sb-xc-host '(function constantly-0)
+         #+sb-xc-host '(host-global-function 'constantly-0))
         (t
-         (let* ((initform `(sb-c::with-source-form ,source-form
+         (let* (#+sb-xc-host (form initform)
+                (initform `(sb-c::with-source-form ,source-form
                              (the* (,type :source-form ,initform
                                     ;; Don't want to insert a cast,
                                     ;; as a subclass may change the type,
@@ -363,8 +410,21 @@
                                (gensym)
                                `(function
                                  (lambda ()
-                                  (declare (optimize (sb-c:store-coverage-data 0)
-                                                     (sb-c:verify-arg-count 0)))
+                                  (declare (optimize ,@(target-qualities
+                                                        (sb-c:store-coverage-data 0)
+                                                        (sb-c:verify-arg-count 0))))
                                   ,initform))))
+             #+sb-xc-host ; (for genesis)
+             (setf (third entry) `(host-initfunction ',form ,(third entry)))
              (push entry *initfunctions-for-this-defclass*))
            (cadr entry)))))
+
+;;; defs.lisp's DEFCLASSes, loaded by make-host-1, make early definitions.
+;;; (PCL's macros consult the policy, which make-host-2 sets again.)
+#+sb-xc-host
+(progn
+  (sb-c::init-xc-policy)
+  (setf (cl:macro-function 'defclass)
+        (lambda (form env)
+          (declare (ignore env))
+          (funcall (macro-function 'defclass) form nil))))

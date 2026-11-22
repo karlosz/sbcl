@@ -1289,6 +1289,11 @@ necessary, since type inference may take arbitrarily long to converge.")
 ;;; TODO: We could use a bytecode compiler here to produce smaller
 ;;; code. Same goes for top level code.
 (defun compile-load-time-value (form)
+  #+sb-xc-host
+  (when (and (symbolp form) (eq (info :variable :kind form) :global))
+    (compile-toplevel-lambdas () t)
+    (return-from compile-load-time-value
+      (values (fasl-dump-load-time-global-value form *compile-object*) *wild-type*)))
   (let* (*compiler-error-context*
          (lambda (compile-load-time-stuff form t)))
     (values (fasl-dump-load-time-value-lambda lambda *compile-object*)

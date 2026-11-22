@@ -11,6 +11,12 @@
 
 (in-package "SB-KERNEL")
 
+;;; The host has CL's conditions.  (Cross-compiled ones are
+;;; bridge PCL's: CONDITION-DEFINITION-FORMS.)
+(defmacro sb-xc:define-condition (name parent-types slot-specs &rest options)
+  (unless (eq (sb-xc:symbol-package name) *cl-package*)
+    `(cl:define-condition ,name ,parent-types ,slot-specs ,@options)))
+
 (define-condition simple-style-warning (simple-condition style-warning) ())
 (defun style-warn (datum &rest arguments)
   ;; Cross-compiler needs a special-case for DATUM being a string,
@@ -88,11 +94,19 @@ which can be found at <http://sbcl.sourceforge.net/>.~:@>"
                      (duplicate-definition-name c))))
   (:default-initargs :references '((:ansi-cl :section (3 2 2 3)))))
 
-;;; These should never be instantiated before the real definitions
-;;; come in.
-(deftype package-lock-violation () nil)
-(deftype package-locked-error () nil)
-(deftype symbol-package-locked-error () nil)
+;;; signalled by bridge PCL
+(define-condition redefinition-warning (style-warning)
+  ((name :initarg :name) (new-location :initarg :new-location)))
+(define-condition redefinition-with-defgeneric (redefinition-warning) ())
+(define-condition redefinition-with-defmethod (redefinition-warning)
+  ((qualifiers :initarg :qualifiers) (specializers :initarg :specializers)
+   (old-method :initarg :old-method)))
+
+;;; never signalled on the host
+(define-condition package-lock-violation
+    (package-error reference-condition simple-condition) ())
+(define-condition package-locked-error (package-lock-violation) ())
+(define-condition symbol-package-locked-error (package-lock-violation) ())
 
 (define-condition sb-c:inlining-dependency-failure
     ;; By inheriting from WARNING, not STYLE-WARNING,

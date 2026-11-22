@@ -52,9 +52,6 @@
 (handler-bind ((sb-int:package-at-variance #'muffle-warning))
   (load (merge-pathnames "exports.lisp" *load-pathname*)))
 
-(rename-package "SB-SEQUENCE" "SB-SEQUENCE"
-                (cons "SEQUENCE" (package-nicknames "SB-SEQUENCE")))
-
 (unless (fboundp 'sb-int:!cold-init-forms)
   (defmacro sb-int:!cold-init-forms (&rest forms) `(progn ,@forms)))
 

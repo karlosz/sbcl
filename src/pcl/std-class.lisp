@@ -95,7 +95,7 @@
                      (methods (compute-applicable-methods-using-types gf types)))
                 (null (cdr methods))))
         (setf (slot-accessor-function slotd type)
-              (lambda (&rest args)
+              (template-lambda (initial-slot-accessor) (slotd type gf) (&rest args)
                 (declare (dynamic-extent args))
                 ;; FIXME: a tiny amount of wasted SLOT-ACCESSOR-STD-P
                 ;; work here (see KLUDGE comment above).
@@ -132,9 +132,7 @@
          (class (slot-value slotd '%class)))
     (declare (ignore name))
     (multiple-value-bind (function std-p)
-        (if (eq **boot-state** 'complete)
-            (get-accessor-method-function gf type class slotd)
-            (get-optimized-std-accessor-method-function class slotd type))
+        (get-accessor-method-function gf type class slotd)
       (setf (slot-accessor-std-p slotd type) std-p)
       (setf (slot-accessor-function slotd type) function))))
 
@@ -148,19 +146,12 @@
   (unless (class-finalized-p class)
     (error "~@<~S is not finalized.~:@>" class)))
 
-;;; KLUDGE: For some reason factoring the common body into a function
-;;; breaks PCL bootstrapping, so just generate it with a macrolet for
-;;; all.
-(macrolet ((def (class)
-             `(defmethod class-prototype ((class ,class))
-                (declare (notinline allocate-instance))
-                (with-slots (prototype) class
-                  (or prototype
-                      (setf prototype (sb-vm:without-arena "class-prototype"
-                                        (allocate-instance class))))))))
-  (def std-class)
-  (def condition-class)
-  (def structure-class))
+(defmethod class-prototype ((class slot-class))
+  (declare (notinline allocate-instance))
+  (with-slots (prototype) class
+    (or prototype
+        (setf prototype (sb-vm:without-arena "class-prototype"
+                          (allocate-instance class))))))
 
 (defmethod class-direct-default-initargs ((class slot-class))
   (plist-value class 'direct-default-initargs))
@@ -329,7 +320,7 @@
 ;;; This table is shared between threads, so needs to be synchronized.
 ;;; (though insertions are only performed when holding the specializer-lock,
 ;;; so the preceding claim is probably overly paranoid.)
-(define-load-time-global *class-eq-specializer-methods*
+(define-cold-init-global *class-eq-specializer-methods*
     (make-hash-table :test 'eq :synchronized t))
 
 (defmethod specializer-method-table ((specializer class-eq-specializer))
@@ -381,7 +372,8 @@
   (setf (slot-value specl '%type)
         `(eql ,(specializer-object specl))))
 
-(defun real-load-defclass (name metaclass-name supers slots other
+#+sb-xc-host (fmakunbound 'load-defclass) ; ecd.lisp's
+(defun load-defclass (name metaclass-name supers slots other
                            readers writers slot-names source-location &optional safe-p)
   (sb-kernel::call-with-defining-class
    'class name
@@ -393,8 +385,6 @@
             'source source-location
             'safe-p safe-p
             other))))
-
-(setf (fdefinition 'load-defclass) #'real-load-defclass)
 
 (defun ensure-class (name &rest args)
   (with-world-lock ()
@@ -615,29 +605,10 @@
                   (lambda (dependent)
                     (apply #'update-dependent class dependent initargs))))
 
-(defmethod reinitialize-instance :after ((class condition-class) &key)
-  (let* ((name (class-name class))
-         (classoid (find-classoid name))
-         (slots (condition-classoid-slots classoid))
-         (source (sb-kernel::classoid-source-location classoid)))
-    ;; to balance the REMOVE-SLOT-ACCESSORS call in
-    ;; REINITIALIZE-INSTANCE :BEFORE (SLOT-CLASS).
-    (flet ((add-source-location (method)
-             (when source
-               (setf (slot-value method 'source) source))))
-     (dolist (slot slots)
-       (let ((slot-name (condition-slot-name slot)))
-         (dolist (reader (condition-slot-readers slot))
-           ;; FIXME: see comment in SHARED-INITIALIZE :AFTER
-           ;; (CONDITION-CLASS T), below.  -- CSR, 2005-11-18
-           (add-source-location
-            (sb-kernel::install-condition-slot-reader reader name slot-name)))
-         (dolist (writer (condition-slot-writers slot))
-           (add-source-location
-            (sb-kernel::install-condition-slot-writer writer name slot-name))))))))
-
-(defmethod shared-initialize :after ((class condition-class) slot-names
-                                     &key direct-slots direct-superclasses)
+(defmethod shared-initialize :after
+    ((class condition-class) slot-names &key
+     (direct-slots nil direct-slots-p)
+     (direct-superclasses (class-direct-superclasses class)))
   (declare (ignore slot-names))
   (let ((classoid (find-classoid (slot-value class 'name))))
     (with-slots (wrapper
@@ -645,10 +616,11 @@
                  prototype (direct-supers direct-superclasses)
                  plist)
         class
-      (setf (slot-value class 'direct-slots)
-            (mapcar (lambda (pl) (make-direct-slotd class pl))
-                    direct-slots)
-            finalized-p t
+      (when direct-slots-p
+        (setf (slot-value class 'direct-slots)
+              (mapcar (lambda (pl) (make-direct-slotd class pl))
+                      direct-slots)))
+      (setf finalized-p t
             (classoid-pcl-class classoid) class
             direct-supers direct-superclasses
             wrapper (classoid-layout classoid)
@@ -660,20 +632,7 @@
       (let ((slots (compute-slots class)))
         (setf (slot-value class 'slots) slots)
         (setf (layout-slot-table wrapper) (make-slot-table class slots)))))
-  ;; Comment from Gerd's PCL, 2003-05-15:
-  ;;
-  ;; We don't ADD-SLOT-ACCESSORS here because we don't want to
-  ;; override condition accessors with generic functions.  We do this
-  ;; differently.
-  ;;
-  ;; ??? What does the above comment mean and why is it a good idea?
-  ;; CMUCL (which still as of 2005-11-18 uses this code and has this
-  ;; comment) loses slot information in its condition classes:
-  ;; DIRECT-SLOTS is always NIL.  We have the right information, so we
-  ;; remove slot accessors but never put them back.  I've added a
-  ;; REINITIALIZE-INSTANCE :AFTER (CONDITION-CLASS) method, but what
-  ;; was meant to happen?  -- CSR, 2005-11-18
-  )
+  (add-slot-accessors class (class-direct-slots class)))
 
 (defmethod direct-slot-definition-class ((class condition-class)
                                          &rest initargs)
@@ -694,20 +653,20 @@
   (let* ((slotd (call-next-method))
          (info (slot-definition-info slotd)))
     (setf (slot-info-reader info)
-          (lambda (x)
+          (template-lambda (condition-slot reader) (class slot-name) (x)
             (handler-case (condition-slot-value x slot-name)
               ;; FIXME: FIND-SLOT-DEFAULT throws an error if the slot
               ;; is unbound; maybe it should be a CELL-ERROR of some
               ;; sort?
               (error () (values (slot-unbound class x slot-name))))))
     (setf (slot-info-writer info)
-          (lambda (v x)
+          (template-lambda (condition-slot writer) (slot-name) (v x)
             (set-condition-slot-value x v slot-name)))
     (setf (slot-info-boundp info)
-          (lambda (x)
+          (template-lambda (condition-slot boundp) (slot-name) (x)
             (condition-slot-boundp x slot-name)))
     (setf (slot-info-makunbound info)
-          (lambda (x)
+          (template-lambda (condition-slot makunbound) (slot-name) (x)
             (condition-slot-makunbound x slot-name)))
     slotd))
 
@@ -802,7 +761,7 @@
        ;; which seems to have been the goal. We're also compiling:
        ;;  (LAMBDA () (SB-PCL::FAST-MAKE-INSTANCE #<STRUCTURE-CLASS THING>))
        ;; So maybe we can figure out how to bundle two lambdas together?
-       (lambda ()
+       (template-lambda (defstruct-allocation) (class) ()
          (let* ((dd (layout-dd (class-wrapper class)))
                 (f (%make-structure-instance-allocator dd nil nil)))
            (if (functionp f)
@@ -813,7 +772,10 @@
        ;; that are not GENERIC-FUNCTION subtypes, so why this branch?
        ;; We should pull this out, fixup PCL bootstrap, and not pretend
        ;; that this code is more general than it really is.
-       (%make-funcallable-structure-instance-allocator dd nil)))))
+       (template-lambda (funcallable-defstruct-allocation) (class) ()
+         (let ((f (%make-funcallable-structure-instance-allocator
+                   (layout-dd (class-wrapper class)) nil)))
+           (funcall (setf (slot-value class 'defstruct-constructor) f))))))))
 
 (defmethod shared-initialize :after
     ((class structure-class) slot-names &key
@@ -882,7 +844,7 @@
              (layout (classoid-layout lclass)))
         (setf (classoid-pcl-class lclass) class)
         (setf (slot-value class 'wrapper) layout)
-        (sb-kernel::install-struct-slot-mapper layout)
+        #-sb-xc-host (sb-kernel::install-struct-slot-mapper layout)
         (setf (layout-slot-table layout) (make-slot-table class slots))))
     (setf (slot-value class 'finalized-p) t)
     (add-slot-accessors class direct-slots)))
@@ -1170,16 +1132,17 @@
                (or (member *the-class-slot-class* cpl :test #'eq)
                    (member *the-class-standard-effective-slot-definition*
                            cpl :test #'eq))))
-    (let ((gf-table (make-hash-table :test 'eq)))
+    (let ((gf-table (make-hash-table :test 'eq))
+          (gfs nil))                    ; in order
       (labels ((collect-gfs (class)
                  (dolist (gf (specializer-direct-generic-functions class))
-                   (setf (gethash gf gf-table) t))
+                   (unless (gethash gf gf-table)
+                     (setf (gethash gf gf-table) t)
+                     (push gf gfs)))
                  (mapc #'collect-gfs (class-direct-superclasses class))))
         (collect-gfs class)
-        (maphash (lambda (gf ignore)
-                   (declare (ignore ignore))
-                   (update-gf-dfun class gf))
-                 gf-table)))))
+        (dolist (gf (nreverse gfs))
+          (update-gf-dfun class gf))))))
 
 (defmethod compute-default-initargs ((class slot-class))
   (let ((initargs (loop for c in (class-precedence-list class)
@@ -1334,7 +1297,8 @@
           (setq allocation (slot-definition-allocation slotd)
                 allocation-class (slot-definition-class slotd)
                 allocp t))
-        (setq initargs (union (slot-definition-initargs slotd) initargs))
+        (setq initargs (sb-impl::ordered-union (slot-definition-initargs slotd)
+                                               initargs))
         (let ((slotd-type (slot-definition-type slotd)))
           (setq type (cond
                        ((eq type t) slotd-type)
@@ -1435,6 +1399,16 @@
 
 (defmethod make-writer-method-function ((class slot-class) slot-name)
   (make-std-writer-method-function class slot-name))
+
+(defmethod make-reader-method-function ((class condition-class) slot-name)
+  (make-method-function
+   (lambda (condition) (condition-slot-value condition slot-name))
+   ((condition-reader) slot-name)))
+
+(defmethod make-writer-method-function ((class condition-class) slot-name)
+  (make-method-function
+   (lambda (nv condition) (set-condition-slot-value condition nv slot-name))
+   ((condition-writer) slot-name)))
 
 (defmethod compatible-meta-class-change-p (class proto-new-class)
   (eq (class-of class) (class-of proto-new-class)))
@@ -1788,9 +1762,9 @@
 ;;; allocation (at least, for SBCL; maybe for others it can).
 ;;; Calling ALLOCATE-INSTANCE from CHANGE-CLASS doesn't seem to be mandatory.
 ;;; At least 4 other Lisp implementations I tested don't call it.
-(macrolet ((with-temporary-instance ((var) &body body)
-             `(dx-let ((,var (%make-instance (1+ sb-vm:instance-data-start))))
-                ,@body)))
+(defmacro with-temporary-instance ((var) &body body)
+  `(dx-let ((,var (%make-instance (1+ sb-vm:instance-data-start))))
+     ,@body))
 (defmethod change-class ((instance standard-object) (new-class standard-class)
                          &rest initargs)
   (check-new-class-not-metaobject new-class)
@@ -1809,7 +1783,7 @@
       (when (eq class (find-class 'class))
         (return nil)))
     (with-temporary-instance (temp)
-      (%change-class temp instance new-class initargs)))))
+      (%change-class temp instance new-class initargs))))
 
 (defmethod change-class ((instance t)
                          (new-class forward-referenced-class) &rest initargs)
@@ -1819,20 +1793,20 @@
    '((:amop :generic-function ensure-class-using-class)
      (:amop :initialization class))))
 
-(macrolet ((with-temporary-funinstance ((var) &body body)
-             `(dx-let ((,var (%make-funcallable-instance
-                              (+ sb-vm:instance-data-start 2))))
-                (dx-flet ((signal-error ()
-                            (declare (optimize (sb-c::verify-arg-count 0)))
-                            (error-no-implementation-function ,var)))
-                  (setf (%funcallable-instance-fun ,var) #'signal-error)
-                  ,@body))))
+(defmacro with-temporary-funinstance ((var) &body body)
+  `(dx-let ((,var (%make-funcallable-instance
+                   (+ sb-vm:instance-data-start 2))))
+     (dx-flet ((signal-error ()
+                 (declare (optimize (sb-c::verify-arg-count 0)))
+                 (error-no-implementation-function ,var)))
+       (setf (%funcallable-instance-fun ,var) #'signal-error)
+       ,@body)))
 (defmethod change-class ((instance funcallable-standard-object)
                          (new-class funcallable-standard-class)
                          &rest initargs)
   (check-new-class-not-metaobject new-class)
   (with-temporary-funinstance (temp)
-    (%change-class temp instance new-class initargs))))
+    (%change-class temp instance new-class initargs)))
 
 (defmethod change-class ((instance standard-object)
                          (new-class funcallable-standard-class)

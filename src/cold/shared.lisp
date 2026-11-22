@@ -837,7 +837,6 @@
              (search "src/code/type-class" stem)
              (search "src/code/class" stem)
              (search "src/code/debug" stem) ; also matches debug-{info,int,var-io}
-             (search "src/code/early-defmethod" stem)
              (search "src/code/final" stem)
              (search "src/code/format" stem)
              (search "src/code/solist" stem))))

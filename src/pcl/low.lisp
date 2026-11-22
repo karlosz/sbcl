@@ -78,47 +78,62 @@
   ;; It's not worth bothering to teach the compiler to efficiently transform
   ;; a type test involving FUNCALLABLE-STANDARD-OBJECT, not the least
   ;; of the problems being that the type isn't known during make-host-2.
+  #-sb-xc-host
   (unless (and (function-with-layout-p fin)
                (logtest (layout-flags (%fun-layout fin))
                         +pcl-object-layout-flag+))
     (error 'type-error :datum fin :expected-type 'funcallable-standard-object))
   (setf (%funcallable-instance-fun fin) new-value))
 
-;;; FIXME: these macros should just go away.  It's not clear whether
-;;; the inline functions defined by
-;;; !DEFSTRUCT-WITH-ALTERNATE-METACLASS are as efficient as they could
-;;; be; ordinary defstruct accessors are defined as source transforms.
-;;; Another thing: if weakening STD-INSTANCE-P to %INSTANCEP is legal within
-;;; PCL code, wouldn't it be legal to weaken FSC-INSTANCE-P to FUNCTIONP?
-;;; And technically this weaker than the real constraint anyway, as it returns
-;;; T on funcallable instances lacking CLOS slots.
-(declaim (inline fsc-instance-p))
-(defun fsc-instance-p (fin)
-  (funcallable-instance-p fin))
 
-(declaim (inline clos-slots-ref (setf clos-slots-ref)))
-(declaim (ftype (function (simple-vector t) t) clos-slots-ref))
-(defun clos-slots-ref (slots index)
-  (svref slots index))
-(declaim (ftype (function (t simple-vector t) t) (setf clos-slots-ref)))
-(defun (setf clos-slots-ref) (new-value slots index)
-  (setf (svref slots index) new-value))
+;;; A closure genesis can make: its function is named (TEMPLATE VARS . NAME)
+;;; and may close over VARS.  The host only records VARS' values: it never
+;;; calls it.
+(defmacro template-lambda ((&rest name) (&rest vars) lambda-list &body body)
+  #+sb-xc-host (declare (ignore lambda-list body))
+  #+sb-xc-host
+  `(make-host-function '(template ,vars ,@name) ,(and vars `(vector ,@vars)) #'error)
+  #-sb-xc-host
+  `(named-lambda (template ,vars ,@name) ,lambda-list ,@body))
+;;; #'NAME, which genesis can write
+(defmacro !global-function (name)
+  #+sb-xc-host `(host-global-function ',name)
+  #-sb-xc-host `#',name)
 
-;;; Note on implementation under CMU CL >=17 and SBCL: STD-INSTANCE-P
-;;; is only used to discriminate between functions (including FINs)
-;;; and normal instances, so we can return true on structures also. A
-;;; few uses of (OR STD-INSTANCE-P FSC-INSTANCE-P) are changed to
-;;; PCL-INSTANCE-P.
-;;; FIXME: this fuction seriously needs to die.  Sometimes "STD-" means things
-;;; that are STANDARD-OBJECT including possibly FUNCALLABLE-STANDARD-OBJECT,
-;;; but here it means something which is expressly not FUNCALLABLE-STANDARD-OBJECT.
-;;; The converse of this is FSC-INSTANCE-P, meaning not STD-INSTANCE-P.
-;;; I'm less bothered by that one since "funcallable standard class instance" mostly says
-;;; what it means, whereas "standard" is virtually devoid of meaning within this setting.
-(declaim (inline std-instance-p))
-(defun std-instance-p (x)
-  (%instancep x))
-
+;;; Set first in cold init (!PCL-GLOBALS-COLD-INIT); a hash table gets
+;;; bridge PCL's entries too.
+#+sb-xc-host (defvar *cold-init-globals* nil) ; (name form), latest first
+(defmacro define-cold-init-global (name form)
+  `(progn
+     #+sb-xc-host (push '(,name ,form) *cold-init-globals*)
+     (define-load-time-global ,name
+       ;; (the host lacks some of the target's options; FORM keeps them)
+       ,(or #+sb-xc-host
+            (when (typep form '(cons (eql make-hash-table)))
+              `(sb-impl::make-system-hash-table ,@(cdr form)))
+            form))))
+
+;;; The cross-compiler only learns of %METHOD-FUNCTION from pre-warm.lisp,
+;;; too late for bridge PCL.
+#+sb-xc-host
+(progn
+(let ((dd (sb-kernel::make-dd-with-alternate-metaclass
+           :class-name '%method-function :slot-names '(fast-function)
+           :superclass-name 'function :metaclass-name 'sb-kernel:static-classoid
+           :metaclass-constructor 'sb-kernel::make-static-classoid
+           :dd-type 'sb-kernel:funcallable-structure)))
+  (sb-kernel::%compiler-defstruct dd (sb-kernel::!inherits-for-structure dd)))
+(defstruct (host-method-function (:include host-funcallable)
+                                 (:constructor %make-host-method-function (fast-function)))
+  fast-function)
+(defun %make-method-function (fast-function)
+  (host-function-closure (%make-host-method-function fast-function)))
+(defun %method-function-p (x) (host-method-function-p (host-funcallable-record x)))
+(deftype %method-function () '(satisfies %method-function-p))
+(defun %method-function-fast-function (x)
+  (host-method-function-fast-function (host-funcallable-record x)))
+) ; end PROGN
+
 ;;; When given a funcallable instance, SET-FUN-NAME *must* side-effect
 ;;; that FIN to give it the name. When given any other kind of
 ;;; function SET-FUN-NAME is allowed to return a new function which is
@@ -129,6 +144,7 @@
 ;;; the new value.)
 ;; This is an absolutely terrible name for a function which both assigns
 ;; the name slot of a function, and _sometimes_ binds a name to a function.
+#-sb-xc-host
 (defun set-fun-name (fun new-name)
   "Set the name of a compiled function object. Return the function."
   (when (valid-function-name-p fun)
@@ -157,45 +173,17 @@
                       (every #'symbolp (car (last new-name))))))
     (setf (fdefinition new-name) fun))
   fun)
+;;; Only the names of functions that genesis writes matter.
+#+sb-xc-host
+(defun set-fun-name (fun new-name)
+  (let ((record (host-function-record fun)))
+    (when record (setf (host-function-fun-name record) new-name)))
+  fun)
 
 ;;; This definition is for interpreted code.
 ;;; FIXME: (1) is EXPLICIT-CHECK really doing anything here?
 ;;;        (2) why isn't this named STANDARD-OBJECT-P?
 (defun pcl-instance-p (x) (declare (explicit-check)) (%pcl-instance-p x))
-
-(defmacro std-instance-slots (x)
-  `(truly-the simple-vector (%instance-ref ,x ,sb-vm:instance-data-start)))
-(defmacro fsc-instance-slots (x)
-  `(truly-the simple-vector (%funcallable-instance-info ,x 0)))
-
-;;; FIXME: These functions are called every place we do a
-;;; CALL-NEXT-METHOD, and probably other places too. It's likely worth
-;;; selectively optimizing them with DEFTRANSFORMs and stuff, rather
-;;; than just indiscriminately expanding them inline everywhere.
-(declaim (inline get-slots get-slots-or-nil))
-(declaim (ftype (function (t) simple-vector) get-slots))
-(declaim (ftype (function (t) (or simple-vector null)) get-slots-or-nil))
-(defun get-slots (instance)
-  (if (std-instance-p instance)
-      (std-instance-slots instance)
-      (fsc-instance-slots instance)))
-(defun get-slots-or-nil (instance)
-  ;; Suppress a code-deletion note.  FIXME: doing the FIXME above,
-  ;; integrating PCL more with the compiler, would remove the need for
-  ;; this icky stuff.
-  (declare (optimize (inhibit-warnings 3)))
-  ;; Was: (WHEN (PCL-INSTANCE-P INSTANCE) (GET-SLOTS INSTANCE))
-  ;; but we can do better then to perform STD-/FSC- discrimination twice
-  ;; (once in the test of PCL-INSTANCE-P and once in GET-SLOTS).
-  (cond ((std-instance-p instance) (std-instance-slots instance))
-        ((fsc-instance-p instance) (fsc-instance-slots instance))))
-
-;;; This is here, moved from src/pcl/boot so that it gets a 1-byte layout ID
-(defstruct (fast-method-call (:copier nil))
-  (function #'identity :type function)
-  pv
-  next-method-call
-  arg-info)
 
 (sb-impl:define-thread-local *compiling-optimized-constructor* nil)
 (sb-impl:define-thread-local *rebound-effective-method-gensyms*)

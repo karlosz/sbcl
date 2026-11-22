@@ -115,10 +115,9 @@
 (defun compiler-warn (datum &rest arguments)
   ;; WARN isn't actually inlined, however the NOTINLINE avoids use of #'WARN
   ;; directly as a code constant, without indirection through its #<fdefn>.
-  ;; This matters because:
-  ;;  (1) a layer of indirection is needed for encapulation to work properly
-  ;;      via APPLY, and the minor optimization is hardly worth doing for WARN
-  ;;  (2) WARN is redefined in warm load
+  ;; This matters because a layer of indirection is needed for encapulation to
+  ;; work properly via APPLY, and the minor optimization is hardly worth doing
+  ;; for WARN
   (declare (notinline warn))
   (apply #'warn datum arguments)
   (values))

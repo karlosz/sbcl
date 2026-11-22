@@ -11,87 +11,40 @@
 
 (in-package "SB-GRAY")
 
-;;; See minor rant in call-next-method about this EVAL-WHEN.
-(eval-when (:compile-toplevel :load-toplevel :execute)
-(defclass stream-function (standard-generic-function) ()
-  (:metaclass sb-mop:funcallable-standard-class)))
-(defmacro !def-stream-generic (name ll &rest rest)
-  `(progn (fmakunbound ',name)
-          (defgeneric ,name ,ll (:generic-function-class stream-function) ,@rest)
-          (sb-pcl::!install-cross-compiled-methods ',name)))
 (defmethod no-applicable-method ((function stream-function) &rest args)
   (let ((stream (car args)))
     (if (streamp stream)
         (call-next-method)
         (error 'type-error :datum stream :expected-type 'stream))))
-
-(!def-stream-generic stream-element-type (stream)
-  (:documentation
-   "Return a type specifier for the kind of object returned by the
-  STREAM. The class SB-GRAY:FUNDAMENTAL-CHARACTER-STREAM provides a
-  default method which returns CHARACTER."))
 
 (defmethod stream-element-type ((stream fundamental-character-stream))
   'character)
-
-(!def-stream-generic open-stream-p (stream)
-  (:documentation
-   "Return true if STREAM is not closed. A default method is provided
-  by class FUNDAMENTAL-STREAM which returns true if CLOSE has not been
-  called on the stream."))
 
 (defmethod open-stream-p ((stream fundamental-stream))
   (stream-open-p stream))
-
-(!def-stream-generic close (stream &key abort)
-  (:documentation
-   "Close the given STREAM. No more I/O may be performed, but
-  inquiries may still be made. If :ABORT is true, an attempt is made
-  to clean up the side effects of having created the stream."))
 
 (defmethod close ((stream fundamental-stream) &key abort)
   (declare (ignore abort))
   (setf (stream-open-p stream) nil)
   t)
-
-(progn
-  (!def-stream-generic input-stream-p (stream)
-    (:documentation "Can STREAM perform input operations?"))
-  (defmethod input-stream-p ((stream fundamental-stream)) nil)
-  (defmethod input-stream-p ((stream fundamental-input-stream)) t))
-
-(progn
-  (!def-stream-generic interactive-stream-p (stream)
-    (:documentation "Is STREAM an interactive stream?"))
-  (defmethod interactive-stream-p ((stream fundamental-stream)) nil))
-
-(progn
-  (!def-stream-generic output-stream-p (stream)
-    (:documentation "Can STREAM perform output operations?"))
-  (defmethod output-stream-p ((stream fundamental-stream)) nil)
-  (defmethod output-stream-p ((stream fundamental-output-stream)) t))
-
-(progn
-  (!def-stream-generic binary-input-stream-p (stream)
-    (:documentation "Does STREAM perform binary input operations?"))
-  (defmethod binary-input-stream-p ((stream fundamental-stream)) nil)
-  (defmethod binary-input-stream-p ((stream fundamental-binary-input-stream)) t))
-(progn
-  (!def-stream-generic binary-output-stream-p (stream)
-    (:documentation "Does STREAM perform binary output operations?"))
-  (defmethod binary-output-stream-p ((stream fundamental-stream)) nil)
-  (defmethod binary-output-stream-p ((stream fundamental-binary-output-stream)) t))
-(progn
-  (!def-stream-generic character-input-stream-p (stream)
-    (:documentation "Does STREAM perform character input operations?"))
-  (defmethod character-input-stream-p ((stream fundamental-stream)) nil)
-  (defmethod character-input-stream-p ((stream fundamental-character-input-stream)) t))
-(progn
-  (!def-stream-generic character-output-stream-p (stream)
-    (:documentation "Does STREAM perform character output operations?"))
-  (defmethod character-output-stream-p ((stream fundamental-stream)) nil)
-  (defmethod character-output-stream-p ((stream fundamental-character-output-stream)) t))
-
+
+(defmethod input-stream-p ((stream fundamental-stream)) nil)
+(defmethod input-stream-p ((stream fundamental-input-stream)) t)
+
+(defmethod interactive-stream-p ((stream fundamental-stream)) nil)
+
+(defmethod output-stream-p ((stream fundamental-stream)) nil)
+(defmethod output-stream-p ((stream fundamental-output-stream)) t)
+
+(defmethod binary-input-stream-p ((stream fundamental-stream)) nil)
+(defmethod binary-input-stream-p ((stream fundamental-binary-input-stream)) t)
+(defmethod binary-output-stream-p ((stream fundamental-stream)) nil)
+(defmethod binary-output-stream-p ((stream fundamental-binary-output-stream)) t)
+(defmethod character-input-stream-p ((stream fundamental-stream)) nil)
+(defmethod character-input-stream-p ((stream fundamental-character-input-stream)) t)
+(defmethod character-output-stream-p ((stream fundamental-stream)) nil)
+(defmethod character-output-stream-p ((stream fundamental-character-output-stream)) t)
+
 ;;; character input streams
 ;;;
 ;;; A character input stream can be created by defining a class that
@@ -387,7 +340,6 @@
 (defgeneric stream-file-position (stream &optional position-spec)
   (:documentation
    "Used by FILE-POSITION. Returns or changes the current position within STREAM."))
-(sb-pcl::!install-cross-compiled-methods 'stream-file-position)
 
 (defmethod stream-file-position ((stream fundamental-stream) &optional position-spec)
   (declare (ignore stream position-spec))

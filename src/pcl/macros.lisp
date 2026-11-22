@@ -26,8 +26,11 @@
 
 (in-package "SB-PCL")
 
-(define-load-time-global *optimize-speed*
-  '(optimize (speed 3) (safety 0) (sb-ext:inhibit-warnings 3) (debug 0)))
+;;; Spliced as the files that use it are read, on the host: what the host
+;;; knows, until the cross-compiler compiles this file
+(eval-when (:compile-toplevel :load-toplevel :execute)
+(defparameter *optimize-speed*
+  '(optimize (speed 3) (safety 0) #-sb-xc-host (sb-ext:inhibit-warnings 3) (debug 0))))
 
 (declaim (declaration
           ;; These nonstandard declarations seem to be used privately
@@ -38,6 +41,10 @@
           ;; This declaration may also be used within PCL to pass
           ;; information around, I'm not sure. -- WHN 2000-12-30
           %variable-rebinding))
+;;; ... which the cross-compiler needs before it compiles this file, for the
+;;; DEFMETHODs of the files before it
+#+sb-xc-host
+(sb-xc:proclaim '(declaration %class %parameter %variable-rebinding))
 
 (defun get-declaration (name declarations &optional default)
   (dolist (d declarations default)
@@ -83,13 +90,13 @@
                         errorp))
 
 
+#-sb-xc-host ; (the host can't dump the cell)
 (define-compiler-macro find-class (&whole form
                                    symbol &optional (errorp t) environment)
   (declare (ignore environment))
   (if (and (constantp symbol)
            (legal-class-name-p (setf symbol (constant-form-value symbol)))
-           (constantp errorp)
-           (member **boot-state** '(braid complete)))
+           (constantp errorp))
       (let ((errorp (not (null (constant-form-value errorp))))
             (cell (make-symbol "CLASSOID-CELL")))
         `(let ((,cell ,(find-classoid-cell symbol :create t)))
@@ -111,13 +118,12 @@
     (let ((cell (find-classoid-cell name :create new-value)))
       (cond (new-value
              (setf (classoid-cell-pcl-class cell) new-value)
-             (when (eq **boot-state** 'complete)
+             (when (pcl-ready-p)
                (let ((classoid (class-classoid new-value)))
                  (setf (find-classoid name) classoid))))
             (cell
              (%clear-classoid name cell)))
-      (when (or (eq **boot-state** 'complete)
-                (eq **boot-state** 'braid))
+      (when (pcl-ready-p)
         (update-ctors 'setf-find-class :class new-value :name name))
       new-value)))
 

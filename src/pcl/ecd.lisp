@@ -140,12 +140,6 @@
 (defun !bootstrap-set-slot (type object slot-name new-value)
   (setf (!bootstrap-get-slot type object slot-name) new-value))
 
-(defun early-class-precedence-list (class)
-  (!bootstrap-get-slot 'pcl-class class '%class-precedence-list))
-
-(defun early-class-slotds (class)
-  (!bootstrap-get-slot 'slot-class class 'slots))
-
 (defun early-slot-definition-name (slotd)
   (!bootstrap-get-slot 'standard-effective-slot-definition slotd 'name))
 
@@ -155,24 +149,23 @@
 (defun early-slot-definition-info (slotd)
   (!bootstrap-get-slot 'standard-effective-slot-definition slotd 'info))
 
-(defun early-class-direct-subclasses (class)
-  (!bootstrap-get-slot 'class class 'direct-subclasses))
-
 (declaim (notinline load-defclass))
-(defun load-defclass (name metaclass supers canonical-slots canonical-options
-                      readers writers slot-names source-location &optional safe-p)
-  ;; SAFE-P is used by REAL-LOAD-DEFCLASS, but can be ignored here, since
-  ;; during the bootstrap we won't have (SAFETY 3).
-  (declare (ignore safe-p))
-  (sb-kernel::%%compiler-defclass name readers writers slot-names)
-  (let ((ecd (!make-early-class-definition name
-                                          source-location
-                                          metaclass
-                                          (copy-tree supers)
-                                          (copy-tree canonical-slots)
-                                          (copy-tree canonical-options)))
-        (existing
-         (find name *!early-class-definitions* :key #'ecd-class-name)))
-    (setq *!early-class-definitions*
-          (cons ecd (remove existing *!early-class-definitions*)))
-    ecd))
+;;; (not a DEFUN: std-class.lisp's real one is, which a host may take for an
+;;; error)
+(setf (fdefinition 'load-defclass)
+      (lambda (name metaclass supers canonical-slots canonical-options
+               readers writers slot-names source-location &optional safe-p)
+        ;; (for (SAFETY 3) DEFCLASSes, which PCL's own aren't)
+        (declare (ignore safe-p))
+        (sb-kernel::%%compiler-defclass name readers writers slot-names)
+        (let ((ecd (!make-early-class-definition name
+                                                source-location
+                                                metaclass
+                                                (copy-tree supers)
+                                                (copy-tree canonical-slots)
+                                                (copy-tree canonical-options)))
+              (existing
+               (find name *!early-class-definitions* :key #'ecd-class-name)))
+          (setq *!early-class-definitions*
+                (cons ecd (remove existing *!early-class-definitions*)))
+          ecd)))

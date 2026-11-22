@@ -22,6 +22,9 @@
 ;;;; specification.
 
 (in-package "SB-PCL")
+
+;;; Methods cross-compiled before this file are early (*BRIDGE-BOOT-SEEN*).
+#+sb-xc (eval-when (:compile-toplevel) (setf (symbol-value '*bridge-boot-seen*) t))
 
 #|
 
@@ -32,223 +35,19 @@ most of the code that actually implements generic functions and method
 lookup.
 
 So, we have a classic bootstrapping problem. The solution to this is
-to first get a cheap implementation of generic functions running,
-these are called early generic functions. These early generic
-functions and the corresponding early methods and early method lookup
-are used to get enough of the system running that it is possible to
-create real generic functions and methods and implement real method
-lookup. At that point (done in the file FIXUP) the function
-!FIX-EARLY-GENERIC-FUNCTIONS is called to convert all the early generic
-functions to real generic functions.
-
-The cheap generic functions are built using the same
-FUNCALLABLE-INSTANCE objects that real generic functions are made out of.
-This means that as PCL is being bootstrapped, the cheap generic
-function objects which are being created are the same objects which
-will later be real generic functions. This is good because:
-  - we don't cons garbage structure, and
-  - we can keep pointers to the cheap generic function objects
-    during booting because those pointers will still point to
-    the right object after the generic functions are all fixed up.
+to make PCL's classes, generic functions and methods on the
+cross-compilation host, whose own CLOS dispatches PCL's generic
+functions there (src/pcl/bridge-dispatch.lisp).  Genesis writes them
+into the cold core (src/pcl/bridge-dump.lisp).
 
 This file defines the DEFMETHOD macro and the mechanism used to expand
 it. This includes the mechanism for processing the body of a method.
 DEFMETHOD basically expands into a call to LOAD-DEFMETHOD, which
 basically calls ADD-METHOD to add the method to the generic function.
-These expansions can be loaded either during bootstrapping or when PCL
-is fully up and running.
-
-An important effect of this arrangement is it means we can compile
-files with DEFMETHOD forms in them in a completely running PCL, but
-then load those files back in during bootstrapping. This makes
-development easier. It also means there is only one set of code for
-processing DEFMETHOD. Bootstrapping works by being sure to have
-LOAD-METHOD be careful to call only primitives which work during
-bootstrapping.
 
 |#
 
-(declaim (notinline make-a-method add-named-method
-                    ensure-generic-function-using-class
-                    add-method remove-method))
-
-(define-load-time-global *!early-functions*
-  '((make-a-method !early-make-a-method real-make-a-method)
-    (add-named-method !early-add-named-method real-add-named-method)))
-
-;;; For each of the early functions, arrange to have it point to its
-;;; early definition. Do this in a way that makes sure that if we
-;;; redefine one of the early definitions the redefinition will take
-;;; effect. This makes development easier.
-(loop for (name early-name) in *!early-functions*
-   do (let ((early-name early-name))
-        (setf (fdefinition name)
-              (set-fun-name
-               (lambda (&rest args)
-                 (apply (fdefinition early-name) args))
-               name))))
-
-;;; *!GENERIC-FUNCTION-FIXUPS* is used by !FIX-EARLY-GENERIC-FUNCTIONS
-;;; to convert the few functions in the bootstrap which are supposed
-;;; to be generic functions but can't be early on.
-;;;
-;;; each entry is a list of the form
-;;;
-;;;   (GENERIC-FUNCTION-NAME METHOD-COMBINATION-NAME METHODS)
-;;;
-;;; where methods is a list of lists of the form
-;;;
-;;;   (LAMBDA-LIST SPECIALIZERS QUALIFIERS METHOD-BODY-FUNCTION-NAME)
-;;;
-;;;,where SPECIALIZERS is a list of class names.
-(define-load-time-global *!generic-function-fixups*
-  '((add-method
-     standard
-     ((generic-function method)
-      (standard-generic-function method)
-      ()
-      real-add-method))
-
-    (remove-method
-     standard
-     ((generic-function method)
-      (standard-generic-function method)
-      ()
-      real-remove-method))
-
-    (get-method
-     standard
-     ((generic-function qualifiers specializers &optional (errorp t))
-      (standard-generic-function t t)
-      ()
-      real-get-method))
-
-    (ensure-generic-function-using-class
-     standard
-     ((generic-function fun-name
-                        &key generic-function-class environment
-                        &allow-other-keys)
-      (generic-function t)
-      ()
-      real-ensure-gf-using-class--generic-function)
-     ((generic-function fun-name
-                        &key generic-function-class environment
-                        &allow-other-keys)
-      (null t)
-      ()
-      real-ensure-gf-using-class--null))
-
-    (make-method-lambda
-     standard
-     ((proto-generic-function proto-method lambda-expression environment)
-      (standard-generic-function standard-method t t)
-      ()
-      real-make-method-lambda))
-
-    (make-method-lambda-using-specializers
-     standard
-     ((proto-generic-function proto-method qualifiers specializers
-                              lambda-expression environment)
-      (standard-generic-function standard-method t t t t)
-      ()
-      real-make-method-lambda-using-specializers))
-
-    (make-method-specializers-form
-     standard
-     ((proto-generic-function proto-method specializer-names environment)
-      (standard-generic-function standard-method t t)
-      ()
-      real-make-method-specializers-form))
-
-    (make-specializer-form-using-class
-     or
-     ((proto-generic-function proto-method specializer-name environment)
-      (standard-generic-function standard-method t t)
-      (or)
-      real-make-specializer-form-using-class/t)
-     ((proto-generic-function proto-method specializer-name environment)
-      (standard-generic-function standard-method specializer t)
-      (or)
-      real-make-specializer-form-using-class/specializer)
-     ((proto-generic-function proto-method specializer-name environment)
-      (standard-generic-function standard-method symbol t)
-      (or)
-      real-make-specializer-form-using-class/symbol)
-     ((proto-generic-function proto-method specializer-name environment)
-      (standard-generic-function standard-method cons t)
-      (or)
-      real-make-specializer-form-using-class/cons))
-
-    (specializer-type-specifier
-     standard
-     ((proto-generic-function proto-method specializer)
-      (standard-generic-function standard-method specializer)
-      ()
-      real-specializer-type-specifier/specializer)
-     ((proto-generic-function proto-method specializer)
-      (standard-generic-function standard-method symbol)
-      ()
-      real-specializer-type-specifier/symbol)
-     ((proto-generic-function proto-method specializer)
-      (standard-generic-function standard-method t)
-      ()
-      real-specializer-type-specifier/t)
-     ((proto-generic-function proto-method specializer)
-      (standard-generic-function standard-method class-eq-specializer)
-      ()
-      real-specializer-type-specifier/class-eq-specializer)
-     ((proto-generic-function proto-method specializer)
-      (standard-generic-function standard-method eql-specializer)
-      ()
-      real-specializer-type-specifier/eql-specializer)
-     ((proto-generic-function proto-method specializer)
-      (standard-generic-function standard-method structure-class)
-      ()
-      real-specializer-type-specifier/structure-class)
-     ((proto-generic-function proto-method specializer)
-      (standard-generic-function standard-method system-class)
-      ()
-      real-specializer-type-specifier/system-class)
-     ((proto-generic-function proto-method specializer)
-      (standard-generic-function standard-method class)
-      ()
-      real-specializer-type-specifier/class))
-
-    (parse-specializer-using-class
-     standard
-     ((generic-function specializer)
-      (standard-generic-function t)
-      ()
-      real-parse-specializer-using-class))
-
-    (unparse-specializer-using-class
-     standard
-     ((generic-function specializer)
-      (standard-generic-function t)
-      ()
-      real-unparse-specializer-using-class))
-
-    (make-method-initargs-form
-     standard
-     ((proto-generic-function proto-method
-                              lambda-expression
-                              lambda-list environment)
-      (standard-generic-function standard-method t t t)
-      ()
-      real-make-method-initargs-form))
-
-    (compute-effective-method
-     standard
-     ((generic-function combin applicable-methods)
-      (generic-function standard-method-combination t)
-      ()
-      standard-compute-effective-method)
-     ((generic-function combin applicable-methods)
-      (generic-function short-method-combination t)
-      ()
-      short-compute-effective-method))))
-
-(defmacro defgeneric (fun-name lambda-list &body options)
+(sb-xc:defmacro defgeneric (fun-name lambda-list &body options)
   (declare (type list lambda-list))
   (check-designator fun-name 'defgeneric #'legal-fun-name-p "function name")
   (with-current-source-form (lambda-list)
@@ -331,6 +130,19 @@ bootstrapping.
         (when (initarg :declarations)
           (setf (initarg :declarations)
                 `',(initarg :declarations))))
+      (when (cross-compiling-p) ; (bridge PCL makes the generic function)
+        (aver sb-kernel:*top-level-form-p*)
+        (return-from defgeneric
+          `(progn
+             (eval-when (:compile-toplevel)
+               (compile-or-load-defgeneric ',fun-name)
+               (evaluate-definition
+                '(load-defgeneric ',fun-name ',lambda-list
+                                             (sb-c:source-location) ,@initargs)))
+             ,@(when methods
+                 `(,@(mapcar #'expand-method-definition (reverse methods))
+                   (eval-when (:compile-toplevel)
+                     (bridge-set-initial-methods ',fun-name)))))))
       `(progn
          (eval-when (:compile-toplevel :load-toplevel :execute)
            (compile-or-load-defgeneric ',fun-name))
@@ -354,13 +166,12 @@ bootstrapping.
     ;; Hmm. This is similar to BECOME-DEFINED-FUN-NAME
     ;; except that it doesn't clear an :ASSUMED-TYPE. Should it?
     (setf (info :function :where-from fun-name) :defined)
-    (setf (info :function :type fun-name)
-          (if (eq **boot-state** 'complete)
-              :generic-function
-              (specifier-type 'function)))))
+    (setf (info :function :type fun-name) :generic-function)))
 
 (defun load-defgeneric (fun-name lambda-list source-location &rest initargs)
-  (when (fboundp fun-name)
+  (when (and (fboundp fun-name)
+             ;; (it may still be the host's: ENSURE-GENERIC-FUNCTION)
+             #+sb-xc-host (generic-function-p (fdefinition fun-name)))
     (warn 'sb-kernel:redefinition-with-defgeneric
           :name fun-name
           :new-location source-location)
@@ -425,14 +236,66 @@ bootstrapping.
            context method-lambda))
   method-lambda)
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (fmakunbound 'defmethod))
+(define-condition specialized-lambda-list-error
+    (reference-condition simple-program-error)
+  ()
+  (:default-initargs :references '((:ansi-cl :section (3 4 3)))))
+
+(defun specialized-lambda-list-error (format-control &rest format-arguments)
+  (error 'specialized-lambda-list-error
+         :format-control format-control
+         :format-arguments format-arguments))
+
+;; Return 3 values:
+;; - the bound variables, without defaults, supplied-p vars, or &AUX vars.
+;; - the lambda list without specializers.
+;; - just the specializers
+(defun parse-specialized-lambda-list (arglist)
+  (binding* (((llks specialized optional rest key aux)
+              (parse-lambda-list
+               arglist
+               :context 'defmethod
+               :accept (lambda-list-keyword-mask
+                        '(&optional &rest &key &allow-other-keys &aux))
+               :silent t         ; never signal &OPTIONAL + &KEY style-warning
+               :condition-class 'specialized-lambda-list-error))
+             (required (mapcar (lambda (x) (if (listp x) (car x) x)) specialized))
+             (specializers (mapcar (lambda (x) (if (listp x) (cadr x) t)) specialized)))
+    (check-lambda-list-names
+     llks required optional rest key aux nil nil
+     :context "a method lambda list" :signal-via #'specialized-lambda-list-error)
+    (values (append required
+                    (mapcar #'parse-optional-arg-spec optional)
+                    rest
+                    ;; Preserve keyword-names when given as (:KEYWORD var)
+                    (mapcar (lambda (x)
+                              (if (typep x '(cons cons))
+                                  (car x)
+                                  (parse-key-arg-spec x)))
+                            key))
+            (make-lambda-list llks nil required optional rest key aux)
+            specializers)))
+
+
+;;; PARSE-DEFMETHOD is used by DEFMETHOD to parse the &REST argument
+;;; into the 'real' arguments. This is where the syntax of DEFMETHOD
+;;; is really implemented.
+(defun parse-defmethod (cdr-of-form)
+  (declare (list cdr-of-form))
+  (let ((qualifiers ())
+        (spec-ll ()))
+    (loop (if (and (car cdr-of-form) (atom (car cdr-of-form)))
+              (push (pop cdr-of-form) qualifiers)
+              (return (setq qualifiers (nreverse qualifiers)))))
+    (setq spec-ll (pop cdr-of-form))
+    (values qualifiers spec-ll cdr-of-form)))
+
 ;;; As per CLHS -
 ;;; "defmethod is not required to perform any compile-time side effects."
 ;;; and we don't do much other than to make the function known to be defined,
 ;;; which means that checking of callers' arglists can only occur after called
 ;;; methods are actually loaded.
-(defmacro defmethod (name &rest args)
+(sb-xc:defmacro defmethod (name &rest args)
   (check-designator name 'defmethod #'legal-fun-name-p "function name")
   (multiple-value-bind (qualifiers lambda-list body)
       (parse-defmethod args)
@@ -472,6 +335,15 @@ bootstrapping.
        (eval-when (:execute)
          (%defmethod-expander ,name ,qualifiers ,lambda-list ,body)))))
 
+(define-source-context defmethod (name &rest stuff)
+  (let ((arg-pos (position-if #'listp stuff)))
+    (if arg-pos
+        `(defmethod ,name ,@(subseq stuff 0 arg-pos)
+           ,(handler-case
+                (nth-value 2 (parse-specialized-lambda-list (elt stuff arg-pos)))
+              (error () "<illegal syntax>")))
+        `(defmethod ,name "<illegal syntax>"))))
+
 (defmacro %defmethod-expander
     (name qualifiers lambda-list body &environment env)
   (multiple-value-bind (proto-gf proto-method)
@@ -481,7 +353,7 @@ bootstrapping.
 
 
 (defun prototypes-for-make-method-lambda (name)
-  (if (not (eq **boot-state** 'complete))
+  (if (not (pcl-ready-p))
       (values nil nil)
       (let ((gf? (and (fboundp name)
                       (fdefinition name))))
@@ -502,13 +374,10 @@ bootstrapping.
 ;;; STANDARD-METHOD. This default value is also returned if the spec
 ;;; names an ordinary function or even a macro. In effect, this leaves
 ;;; the signalling of the appropriate error until load time.
-;;;
-;;; Note: During bootstrapping, this function is allowed to return NIL.
 (defun method-prototype-for-gf (name)
   (let ((gf? (and (fboundp name)
                   (fdefinition name))))
-    (cond ((neq **boot-state** 'complete) nil)
-          ((or (null gf?)
+    (cond ((or (null gf?)
                (not (generic-function-p gf?)))          ; Someone else MIGHT
                                                         ; error at load time.
            (class-prototype (find-class 'standard-method)))
@@ -536,6 +405,7 @@ bootstrapping.
              ((method-function-lambda initargs new-lambda-list)
               (make-method-lambda-using-specializers
                proto-gf proto-method qualifiers specializers method-lambda env))
+             #+sb-xc-host (*xc-method-function* nil)
              (initargs-form
               (make-method-initargs-form
                proto-gf proto-method method-function-lambda initargs env))
@@ -644,62 +514,78 @@ bootstrapping.
 (defun make-defmethod-form-internal
     (name qualifiers specializers-form unspecialized-lambda-list
      method-class-name initargs-form)
-  `(load-defmethod
-    ',method-class-name
-    ',name
-    ',qualifiers
-    ,specializers-form
-    ',unspecialized-lambda-list
-    ,initargs-form
-    (sb-c:source-location)))
+  (#-sb-xc-host progn #+sb-xc-host xc-defmethod-form
+   `(load-defmethod
+     ',method-class-name
+     ',name
+     ',qualifiers
+     ,specializers-form
+     ',unspecialized-lambda-list
+     ,initargs-form
+     (sb-c:source-location))))
 
-(defmacro make-method-function (method-lambda &environment env)
+;;; TEMPLATE, (NAME . VARIABLES), makes the fast function a TEMPLATE-LAMBDA
+;;; (low.lisp) that closes over VARIABLES.
+(defvar *method-function-template* nil)
+(defmacro make-method-function (method-lambda &optional template &environment env)
+  ;; On the host, only a stand-in named by TEMPLATE: the host never calls
+  ;; it.  The initargs are MAKE-METHOD-INITARGS-FORM's for a lambda with no
+  ;; CALL-NEXT-METHOD, SETQ of parameters or optimized slot access.
+  #+sb-xc-host
+  (unless (cross-compiling-p)
+    (aver template)
+    (let* ((lambda-list (second method-lambda))
+           (nreq (or (position-if (lambda (x) (member x lambda-list-keywords)) lambda-list)
+                     (length lambda-list)))
+           (plist `(:arg-info (,nreq . ,(and (intersection '(&optional &rest &key) lambda-list)
+                                              t)))))
+      (return-from make-method-function
+        `(list* :function
+                (let* ((fmf (template-lambda ,(car template) ,(cdr template) ()))
+                       (mf (%make-method-function fmf)))
+                  (setf (%funcallable-instance-fun mf)
+                        (method-function-from-fast-function fmf ',plist))
+                  mf)
+                '(plist ,plist simple-next-method-call t)))))
   (binding* (((proto-gf proto-method)
               (prototypes-for-make-method-lambda nil))
              ((method-function-lambda initargs)
               (make-method-lambda proto-gf proto-method method-lambda env))) ; FIXME: coerce-to-lexenv?
-    (make-method-initargs-form
-     proto-gf proto-method method-function-lambda initargs env)))
+    (let ((*method-function-template* template))
+      (make-method-initargs-form
+       proto-gf proto-method method-function-lambda initargs env))))
 
-(defun real-make-method-initargs-form (proto-gf proto-method
-                                       method-lambda initargs env)
-  (declare (ignore proto-gf proto-method))
-  (check-method-lambda method-lambda 'make-method-initargs)
-  (make-method-initargs-form-internal method-lambda initargs env))
+(defmethod make-method-initargs-form
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method)
+     lambda-expression lambda-list environment)
+  (check-method-lambda lambda-expression 'make-method-initargs)
+  (make-method-initargs-form-internal lambda-expression lambda-list environment))
 
-(unless (fboundp 'make-method-initargs-form)
-  (setf (fdefinition 'make-method-initargs-form)
-        (symbol-function 'real-make-method-initargs-form)))
-
-(defun real-make-method-lambda-using-specializers
-    (proto-gf proto-method qualifiers specializers method-lambda env)
+(defmethod make-method-lambda-using-specializers
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method)
+     qualifiers specializers lambda-expression environment)
   (declare (ignore qualifiers))
-  (check-method-lambda method-lambda 'make-method-lambda) ; TODO remove check in make-method-lambda
+  (check-method-lambda lambda-expression 'make-method-lambda) ; TODO remove check in make-method-lambda
   ;; Default behavior: delegate to MAKE-METHOD-LAMBDA.
-  (let* ((lambda-list (second method-lambda))
+  (let* ((lambda-list (second lambda-expression))
          (*method-lambda-list*
           (append
            (mapcar #'list (subseq lambda-list 0 (length specializers)) specializers)
            (subseq lambda-list (length specializers)))))
-    (make-method-lambda proto-gf proto-method method-lambda env)))
+    (make-method-lambda proto-generic-function proto-method
+                        lambda-expression environment)))
 
-(unless (fboundp 'make-method-lambda-using-specializers)
-  (setf (fdefinition 'make-method-lambda-using-specializers)
-        (symbol-function 'real-make-method-lambda-using-specializers)))
-
-;;; When bootstrapping PCL MAKE-METHOD-LAMBDA starts out as a regular
-;;; function: REAL-MAKE-METHOD-LAMBDA set to the fdefinition of
-;;; MAKE-METHOD-LAMBDA. Once generic functions are born,
-;;; REAL-MAKE-METHOD-LAMBDA is used to implement the default method.
 ;;; MAKE-METHOD-LAMBDA-INTERNAL is split out into a separate function
 ;;; so that changing it in a live image is easy, and changes actually
 ;;; take effect.
-(defun real-make-method-lambda (proto-gf proto-method method-lambda env)
-  (make-method-lambda-internal proto-gf proto-method method-lambda env))
-
-(unless (fboundp 'make-method-lambda)
-  (setf (fdefinition 'make-method-lambda)
-        (symbol-function 'real-make-method-lambda)))
+(defmethod make-method-lambda
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method)
+     lambda-expression environment)
+  (make-method-lambda-internal proto-generic-function proto-method
+                               lambda-expression environment))
 
 (defun declared-specials (declarations)
   (loop for (declare . specifiers) in declarations
@@ -727,7 +613,7 @@ bootstrapping.
                ((nil) '(ignorable))
                (t     `(type ,type ,parameter))))))
     (cond
-      ((not (eq **boot-state** 'complete))
+      ((not (pcl-ready-p))
        ;; KLUDGE: PCL, in its wisdom, sometimes calls methods with
        ;; types which don't match their specializers. (Specifically,
        ;; it calls ENSURE-CLASS-USING-CLASS (T NULL) with a non-NULL
@@ -899,7 +785,7 @@ bootstrapping.
              (plist (when (and constant-value-p
                                (or (typep constant-value '(or number character))
                                    (and (symbolp constant-value)
-                                        (symbol-package constant-value))))
+                                        (cl:symbol-package constant-value))))
                          (list :constant-value constant-value)))
              (applyp (dolist (p lambda-list nil)
                        (cond ((memq p '(&optional &rest &key))
@@ -937,7 +823,11 @@ bootstrapping.
                                  ,(when call-next-method-p t)
                                  :setq-p ,setq-p
                                  :parameters-setqd ,parameters-setqd
-                                 :method-cell ,method-cell
+                                 :method-cell
+                                 ,(or #+sb-xc-host
+                                      (and call-next-method-p
+                                           (xc-method-cell method-name method-cell))
+                                      method-cell)
                                  :applyp ,applyp)
                  ,@walked-declarations
                  (locally (declare (disable-package-locks
@@ -973,36 +863,36 @@ bootstrapping.
   (error 'specializer-name-syntax-error :generic-function generic-function
                                         :specializer-name specializer-name))
 
-(defun real-make-method-specializers-form
-    (proto-generic-function proto-method specializer-names environment)
+(defmethod make-method-specializers-form
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) specializer-names environment)
   (flet ((make-parse-form (name)
            (make-specializer-form-using-class
             proto-generic-function proto-method name environment)))
     `(list ,@(mapcar #'make-parse-form specializer-names))))
 
-(unless (fboundp 'make-method-specializers-form)
-  (setf (fdefinition 'make-method-specializers-form)
-        (symbol-function 'real-make-method-specializers-form)))
-
-(defun real-make-specializer-form-using-class/t
-    (proto-generic-function proto-method specializer-name environment)
-  (declare (ignore proto-method environment))
+(defmethod make-specializer-form-using-class or
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) specializer-name environment)
+  (declare (ignore environment))
   (specializer-name-syntax-error specializer-name proto-generic-function))
 
-(defun real-make-specializer-form-using-class/specializer
-    (proto-generic-function proto-method specializer-name environment)
-  (declare (ignore proto-generic-function proto-method environment))
-  (when (eq **boot-state** 'complete)
-    specializer-name))
+(defmethod make-specializer-form-using-class or
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) (specializer-name specializer) environment)
+  (declare (ignore environment))
+  specializer-name)
 
-(defun real-make-specializer-form-using-class/symbol
-    (proto-generic-function proto-method specializer-name environment)
-  (declare (ignore proto-generic-function proto-method environment))
+(defmethod make-specializer-form-using-class or
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) (specializer-name symbol) environment)
+  (declare (ignore environment))
   `(find-class ',specializer-name))
 
-(defun real-make-specializer-form-using-class/cons
-    (proto-generic-function proto-method specializer-name environment)
-  (declare (ignore proto-generic-function proto-method environment))
+(defmethod make-specializer-form-using-class or
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) (specializer-name cons) environment)
+  (declare (ignore environment))
   ;; In case of unknown specializer or known specializer with syntax
   ;; error, TYPECASE may fall through to default method with error
   ;; signaling.
@@ -1012,185 +902,147 @@ bootstrapping.
     ((cons (eql class-eq) (cons t null))
      `(class-eq-specializer (find-class ',(second specializer-name))))))
 
-(defun real-make-specializer-form-using-class
-    (proto-generic-function proto-method specializer-name environment)
-  (macrolet
-      ((delegations ()
-         `(typecase specializer-name
-            ,@(mapcar
-               (lambda (type)
-                 (let ((function-name
-                         (symbolicate
-                          'real-make-specializer-form-using-class '#:/ type)))
-                   `(,type
-                     (,function-name
-                      proto-generic-function proto-method specializer-name environment))))
-               '(; specializer
-                 ; ^ apparently not needed during bootstrapping
-                 symbol cons t)))))
-    (delegations)))
-
-(unless (fboundp 'make-specializer-form-using-class)
-  (setf (fdefinition 'make-specializer-form-using-class)
-        (symbol-function 'real-make-specializer-form-using-class)))
-
-(defun real-specializer-type-specifier/specializer
-    (proto-generic-function proto-method specializer)
-  (declare (ignore proto-generic-function proto-method))
+(defmethod specializer-type-specifier
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) (specializer specializer))
   ;; TODO later protocol-unimplemented-error?
   (style-warn "~@<No method on ~S for specializer ~S~@:>"
               'specializer-type-specifier specializer)
   nil)
 
-(labels ((warn-parse (specializer &optional condition)
-           (style-warn
-            "~@<Cannot parse specializer ~S in ~S~@[: ~A~].~@:>"
-            specializer 'specializer-type-specifier condition))
-         (warn-find (condition name proto-generic-function proto-method)
-           (warn condition
-                 :format-control
-                 "~@<Cannot find type for specializer ~
-                  ~/sb-ext:print-symbol-with-prefix/ when executing ~S ~
-                  for a ~/sb-impl:print-type-specifier/ of a ~
-                  ~/sb-impl:print-type-specifier/.~@:>"
-                 :format-arguments
-                 (list name 'specializer-type-specifier
-                       (class-name (class-of proto-method))
-                       (class-name (class-of proto-generic-function)))))
-         (class-name-type-specifier (name proto-generic-function proto-method
-                                     &optional (class t))
-           (let ((kind (info :type :kind name)))
-             (case kind
-               (:primitive
-                (if class
-                    name
-                    (warn-find 'simple-warning
-                               name proto-generic-function proto-method)))
-               (:defined
-                ;; This can happen if NAME is a DEFTYPE.
-                (warn-find 'simple-warning
-                           name proto-generic-function proto-method))
-               ((:instance :forthcoming-defclass-type)
-                ;; CLOS classes are too expensive to check (as opposed
-                ;; to STRUCTURE-CLASS and SYSTEM-CLASS).
-                nil)
-               (t
-                ;; TODO proper warning condition?
-                (warn-find 'simple-style-warning
-                           name proto-generic-function proto-method)
-                nil)))))
+(defun warn-unparsable-specializer (specializer &optional condition)
+  (style-warn
+   "~@<Cannot parse specializer ~S in ~S~@[: ~A~].~@:>"
+   specializer 'specializer-type-specifier condition))
 
-  ;;; Non-parsed class specializers, i.e. class names
-  ;;;
-  ;;; Extended generic function classes with specializers which are
-  ;;; designated by symbols have to install their own methods
-  ;;; specialized on symbol to replace this logic.
+(defun warn-no-specializer-type (condition name proto-generic-function proto-method)
+  (warn condition
+        :format-control
+        "~@<Cannot find type for specializer ~
+         ~/sb-ext:print-symbol-with-prefix/ when executing ~S ~
+         for a ~/sb-impl:print-type-specifier/ of a ~
+         ~/sb-impl:print-type-specifier/.~@:>"
+        :format-arguments
+        (list name 'specializer-type-specifier
+              (class-name (class-of proto-method))
+              (class-name (class-of proto-generic-function)))))
 
-  (defun real-specializer-type-specifier/symbol
-      (proto-generic-function proto-method specializer)
-    (let ((specializer
-           (handler-case
-               ;; Usually tries to find the class named
-               ;; SPECIALIZER. Can do something different when there
-               ;; is a non-default method on
-               ;; PARSE-SPECIALIZER-USING-CLASS.
-               (parse-specializer-using-class
-                proto-generic-function specializer)
-             (class-not-found-error ()
-               ;; SPECIALIZER does not name a class, but maybe it is
-               ;; known to name a :forthcoming-defclass-type.
-               ;; CLASS-NAME-TYPE-SPECIFIER will emit the warning and
-               ;; return nil if not.
-               (class-name-type-specifier
-                specializer proto-generic-function proto-method nil))
-             (error (condition)
-               ;; This can only happen if there is an EQL-specialized
-               ;; method on PARSE-SPECIALIZER-USING-CLASS matching
-               ;; SPECIALIZER that signals an error.
-               (warn-parse specializer condition)
-               nil))))
-      (when specializer
-        (specializer-type-specifier
-         proto-generic-function proto-method specializer))))
+(defun class-name-type-specifier (name proto-generic-function proto-method
+                                  &optional (class t))
+  (let ((kind (info :type :kind name)))
+    (case kind
+      (:primitive
+       (if class
+           name
+           (warn-no-specializer-type 'simple-warning
+                                     name proto-generic-function proto-method)))
+      (:defined
+       ;; This can happen if NAME is a DEFTYPE.
+       (warn-no-specializer-type 'simple-warning
+                                 name proto-generic-function proto-method))
+      ((:instance :forthcoming-defclass-type)
+       ;; CLOS classes are too expensive to check (as opposed
+       ;; to STRUCTURE-CLASS and SYSTEM-CLASS).
+       nil)
+      (t
+       ;; TODO proper warning condition?
+       (warn-no-specializer-type 'simple-style-warning
+                                 name proto-generic-function proto-method)
+       nil))))
 
-  ;;; Non-parsed extended specializer with default syntax
-  ;;; i.e. (SPECIALIZER-KIND &rest SPECIFIC-SYNTAX)
+;;; Non-parsed class specializers, i.e. class names
+;;;
+;;; Extended generic function classes with specializers which are
+;;; designated by symbols have to install their own methods
+;;; specialized on symbol to replace this logic.
 
-  (defun real-specializer-type-specifier/t
-      (proto-generic-function proto-method specializer)
-    (let ((specializer
-           (handler-case
-               (parse-specializer-using-class
-                proto-generic-function specializer)
-             (error (condition)
-               ;; This can happen, for example, if SPECIALIZER does
-               ;; not designate any extended specializer or if it does
-               ;; but then does not conform to the respective extended
-               ;; specializer syntax.
-               (warn-parse specializer condition)
-               nil))))
-      (when specializer
-        (specializer-type-specifier
-         proto-generic-function proto-method specializer))))
+(defmethod specializer-type-specifier
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) (specializer symbol))
+  (let ((specializer
+          (handler-case
+              ;; Usually tries to find the class named
+              ;; SPECIALIZER. Can do something different when there
+              ;; is a non-default method on
+              ;; PARSE-SPECIALIZER-USING-CLASS.
+              (parse-specializer-using-class
+               proto-generic-function specializer)
+            (class-not-found-error ()
+              ;; SPECIALIZER does not name a class, but maybe it is
+              ;; known to name a :forthcoming-defclass-type.
+              ;; CLASS-NAME-TYPE-SPECIFIER will emit the warning and
+              ;; return nil if not.
+              (class-name-type-specifier
+               specializer proto-generic-function proto-method nil))
+            (error (condition)
+              ;; This can only happen if there is an EQL-specialized
+              ;; method on PARSE-SPECIALIZER-USING-CLASS matching
+              ;; SPECIALIZER that signals an error.
+              (warn-unparsable-specializer specializer condition)
+              nil))))
+    (when specializer
+      (specializer-type-specifier
+       proto-generic-function proto-method specializer))))
 
-  ;;; Parsed EQL and CLASS-EQ specializers
+;;; Non-parsed extended specializer with default syntax
+;;; i.e. (SPECIALIZER-KIND &rest SPECIFIC-SYNTAX)
 
-  (defun real-specializer-type-specifier/class-eq-specializer
-      (proto-generic-function proto-method specializer)
-    (specializer-type-specifier
-     proto-generic-function proto-method (specializer-class specializer)))
+(defmethod specializer-type-specifier
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) specializer)
+  (let ((specializer
+          (handler-case
+              (parse-specializer-using-class
+               proto-generic-function specializer)
+            (error (condition)
+              ;; This can happen, for example, if SPECIALIZER does
+              ;; not designate any extended specializer or if it does
+              ;; but then does not conform to the respective extended
+              ;; specializer syntax.
+              (warn-unparsable-specializer specializer condition)
+              nil))))
+    (when specializer
+      (specializer-type-specifier
+       proto-generic-function proto-method specializer))))
 
-  (defun real-specializer-type-specifier/eql-specializer
-      (proto-generic-function proto-method specializer)
-    (declare (ignore proto-generic-function proto-method))
-    `(eql ,(eql-specializer-object specializer)))
+;;; Parsed EQL and CLASS-EQ specializers
 
-  ;;; Parsed class specializers
+(defmethod specializer-type-specifier
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) (specializer class-eq-specializer))
+  (specializer-type-specifier
+   proto-generic-function proto-method (specializer-class specializer)))
 
-  (defun real-specializer-type-specifier/structure-class
-      (proto-generic-function proto-method specializer)
-    (declare (ignore proto-generic-function proto-method))
-    (class-name specializer))
+(defmethod specializer-type-specifier
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) (specializer eql-specializer))
+  `(eql ,(eql-specializer-object specializer)))
 
-  (defun real-specializer-type-specifier/system-class
-      (proto-generic-function proto-method specializer)
-    (declare (ignore proto-generic-function proto-method))
-    (class-name specializer))
+;;; Parsed class specializers
 
-  (defun real-specializer-type-specifier/class
-      (proto-generic-function proto-method specializer)
-    (let ((name (class-name specializer)))
-      ;; Make sure SPECIALIZER has a proper class name and that name
-      ;; designates the class SPECIALIZER in the global environment.
-      (when (and (typep name '(and symbol (not null)))
-                 (eq specializer (find-class name nil)))
-        (class-name-type-specifier
-         name proto-generic-function proto-method)))))
+(defmethod specializer-type-specifier
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) (specializer structure-class))
+  (class-name specializer))
 
-(defun real-specializer-type-specifier
-    (proto-generic-function proto-method specializer)
-  (macrolet
-      ((delegations ()
-         `(typecase specializer
-            ,@(mapcar
-               (lambda (type)
-                 (let ((function-name
-                         (symbolicate
-                          'real-specializer-type-specifier '#:/ type)))
-                   `(,type
-                     (,function-name
-                      proto-generic-function proto-method specializer))))
-               '(specializer symbol t #|class-eq-specializer eql-specializer
-                 structure-class system-class class|#)))))
-    (delegations)))
+(defmethod specializer-type-specifier
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) (specializer system-class))
+  (class-name specializer))
 
-(unless (fboundp 'specializer-type-specifier)
-  (setf (fdefinition 'specializer-type-specifier)
-        (symbol-function 'real-specializer-type-specifier)))
+(defmethod specializer-type-specifier
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method) (specializer class))
+  (let ((name (class-name specializer)))
+    ;; Make sure SPECIALIZER has a proper class name and that name
+    ;; designates the class SPECIALIZER in the global environment.
+    (when (and (typep name '(and symbol (not null)))
+               (eq specializer (find-class name nil)))
+      (class-name-type-specifier
+       name proto-generic-function proto-method))))
 
-(defun real-parse-specializer-using-class (generic-function specializer)
-  ;; Avoid style-warning about compiler-macro being unavailable.
-  (declare (notinline make-instance))
+(defmethod parse-specializer-using-class
+    ((generic-function standard-generic-function) specializer)
   (typecase specializer
     (symbol
      (find-class specializer))
@@ -1213,11 +1065,8 @@ bootstrapping.
     (t
      (specializer-name-syntax-error specializer generic-function))))
 
-(unless (fboundp 'parse-specializer-using-class)
-  (setf (fdefinition 'parse-specializer-using-class)
-        (symbol-function 'real-parse-specializer-using-class)))
-
-(defun real-unparse-specializer-using-class (generic-function specializer)
+(defmethod unparse-specializer-using-class
+    ((generic-function standard-generic-function) specializer)
   (if (specializerp specializer)
       ;; FIXME: this HANDLER-CASE is a bit of a hammer to crack a nut:
       ;; the idea is that we want to unparse permissively, so that the
@@ -1239,15 +1088,6 @@ bootstrapping.
         (error () specializer))
       (error "~@<~S is not a legal specializer for ~S.~@:>"
              specializer generic-function)))
-
-(unless (fboundp 'unparse-specializer-using-class)
-  (setf (fdefinition 'unparse-specializer-using-class)
-        (symbol-function 'real-unparse-specializer-using-class)))
-
-;;; For passing a list (groveled by the walker) of the required
-;;; parameters whose bindings are modified in the method body to the
-;;; optimized-slot-value* macros.
-(define-symbol-macro %parameter-binding-modified ())
 
 (defmacro simple-lexical-method-functions ((lambda-list
                                             method-args
@@ -1337,14 +1177,6 @@ bootstrapping.
       :report "Retry calling the generic function."
       (apply gf args))))
 
-(defstruct (method-call (:copier nil))
-  (function #'identity :type function)
-  call-method-args)
-(defstruct (constant-method-call (:copier nil) (:include method-call))
-  value)
-
-(declaim (sb-ext:freeze-type method-call))
-
 (defmacro invoke-method-call1 (function args cm-args)
   `(let ((.function. ,function)
          (.args. ,args)
@@ -1359,12 +1191,6 @@ bootstrapping.
                              `(list* ,@required-args+rest-arg)
                              `(list ,@required-args+rest-arg))
                         (method-call-call-method-args ,method-call)))
-
-(defstruct (constant-fast-method-call
-             (:copier nil) (:include fast-method-call))
-  value)
-
-(declaim (sb-ext:freeze-type fast-method-call))
 
 ;; The two variants of INVOKE-FAST-METHOD-CALL differ in how REST-ARGs
 ;; are handled. The first one will get REST-ARG as a single list (as
@@ -1381,13 +1207,13 @@ bootstrapping.
 (defmacro invoke-fast-method-call/more (method-call
                                         rest-arg
                                         &rest required-args)
-  (macrolet ((generate-call (n)
-               ``(funcall (fast-method-call-function ,method-call)
-                          (fast-method-call-pv ,method-call)
-                          (fast-method-call-next-method-call ,method-call)
-                          ,@required-args
-                          ,@(loop for x below ,n
-                                  collect `(fast-&rest-nth ,x ,rest-arg)))))
+  (flet ((generate-call (n)
+           `(funcall (fast-method-call-function ,method-call)
+                     (fast-method-call-pv ,method-call)
+                     (fast-method-call-next-method-call ,method-call)
+                     ,@required-args
+                     ,@(loop for x below n
+                             collect `(fast-&rest-nth ,x ,rest-arg)))))
     ;; The cases with only small amounts of required arguments passed
     ;; are probably very common, and special-casing speeds them up by
     ;; a factor of 2 with very little effect on the other
@@ -1513,7 +1339,7 @@ bootstrapping.
                 (setq restp (constant-form-value restp))
                 (with-unique-names (emf-n)
                   `(locally
-                       (declare (optimize (sb-c:insert-step-conditions 0)))
+                       (declare (optimize ,@(target-qualities (sb-c:insert-step-conditions 0))))
                      (let ((,emf-n ,emf))
                        (trace-emf-call ,emf-n ,restp (list ,@required-args ,@rest-arg))
                        (etypecase ,emf-n
@@ -1622,7 +1448,7 @@ bootstrapping.
      &environment env)
   (let* ((next-method-p-def
           `((next-method-p ()
-              (declare (optimize (sb-c:insert-step-conditions 0)))
+              (declare (optimize ,@(target-qualities (sb-c:insert-step-conditions 0))))
               (not (null ,next-method-call)))))
          (rebindings (when (or setq-p call-next-method-p)
                        (mapcar (lambda (x) (list x x)) parameters-setqd))))
@@ -1635,13 +1461,13 @@ bootstrapping.
                        `((call-next-method (&rest cnm-args)
                            (declare (dynamic-extent cnm-args)
                                     (muffle-conditions code-deletion-note)
-                                    (optimize (sb-c:insert-step-conditions 0)))
+                                    (optimize ,@(target-qualities (sb-c:insert-step-conditions 0))))
                            (if cnm-args
                                (apply #'call-next-method-n cnm-args)
                                (call-next-method-0)))
                          (call-next-method-0 ()
                            (declare (muffle-conditions code-deletion-note)
-                                    (optimize (sb-c:insert-step-conditions 0)))
+                                    (optimize ,@(target-qualities (sb-c:insert-step-conditions 0))))
                            (fast-call-next-method-body (,args
                                                         ,next-method-call
                                                         ,rest-arg)
@@ -1651,7 +1477,7 @@ bootstrapping.
                             (declare ,@(unless no-optionals
                                          `((dynamic-extent cnm-args)))
                                      (muffle-conditions code-deletion-note)
-                                     (optimize (sb-c:insert-step-conditions 0)))
+                                     (optimize ,@(target-qualities (sb-c:insert-step-conditions 0))))
                             ,@(when (safe-code-p env)
                                 `((%check-cnm-args (list ,@cnm-req-args) (list ,@args) ',method-cell)))
                             (fast-call-next-method-body (,cnm-req-args
@@ -1810,21 +1636,13 @@ bootstrapping.
 (defun generic-function-name-p (name)
   (and (legal-fun-name-p name)
        (fboundp name)
-       (if (eq **boot-state** 'complete)
-           (standard-generic-function-p (fdefinition name))
-           (funcallable-instance-p (fdefinition name)))))
+       (standard-generic-function-p (fdefinition name))))
 
 (defun method-plist-value (method key &optional default)
-  (let ((plist (if (consp method)
-                   (getf (early-method-initargs method) 'plist)
-                   (object-plist method))))
-    (getf plist key default)))
+  (getf (object-plist method) key default))
 
 (defun (setf method-plist-value) (new-value method key &optional default)
-  (if (consp method)
-      (setf (getf (getf (early-method-initargs method) 'plist) key default)
-            new-value)
-      (setf (getf (object-plist method) key default) new-value)))
+  (setf (getf (object-plist method) key default) new-value))
 
 (defun load-defmethod (class name quals specls ll initargs source-location)
   (let ((method-cell (getf initargs 'method-cell)))
@@ -1846,8 +1664,7 @@ bootstrapping.
     (method-class gf-spec qualifiers specializers lambda-list
                   initargs source-location)
   (block nil
-    (when (and (eq **boot-state** 'complete)
-               (fboundp gf-spec))
+    (when (fboundp gf-spec)
       (restart-bind
           ((continue (lambda ()
                        (fmakunbound gf-spec)
@@ -1940,7 +1757,8 @@ bootstrapping.
            (old-keysp (and old-ftype (fun-type-keyp old-ftype)))
            (old-allowp (and old-ftype
                             (fun-type-allowp old-ftype)))
-           (keywords (union old-keys (mapcar #'parse-key-arg-spec keywords))))
+           (keywords (sb-impl::ordered-union
+                      old-keys (mapcar #'parse-key-arg-spec keywords))))
       `(function ,(append (make-list nrequired :initial-element t)
                           (when (plusp noptional)
                             (append '(&optional)
@@ -1956,10 +1774,6 @@ bootstrapping.
                                       '(&allow-other-keys)))))
                  *))))
 
-;;;; early generic function support
-
-(define-load-time-global *!early-generic-functions* ())
-
 ;; CLHS doesn't specify &allow-other-keys here but I guess the supposition
 ;; is that they'll be checked by ENSURE-GENERIC-FUNCTION-USING-CLASS.
 ;; Except we don't do that either, so I think the blame, if any, lies there
@@ -1968,10 +1782,16 @@ bootstrapping.
   (let ((existing (and (fboundp fun-name)
                        (fdefinition fun-name))))
     (cond ((and existing
-                (eq **boot-state** 'complete)
                 (null (generic-function-p existing)))
-           (generic-clobbers-function fun-name)
+           #-sb-xc-host (generic-clobbers-function fun-name)
            (fmakunbound fun-name)
+           ;; The host still calls what had the name: the cross-compiler's
+           ;; own generic function, or cross-misc.lisp's PRINT-OBJECT, ...
+           #+sb-xc-host
+           (let ((gf (apply #'ensure-generic-function fun-name all-keys)))
+             (setf (host-fin-host-function (host-fin-record gf)) existing)
+             gf)
+           #-sb-xc-host
            (apply #'ensure-generic-function fun-name all-keys))
           (t
            (sb-vm::without-arena
@@ -1989,28 +1809,8 @@ bootstrapping.
                            macro.~@:>")
           :format-arguments (list fun-name)))
 
-(define-load-time-global *sgf-slots-init*
-  (mapcar (lambda (canonical-slot)
-            (if (memq (getf canonical-slot :name) '(arg-info source))
-                +slot-unbound+
-                (let ((initfunction (getf canonical-slot :initfunction)))
-                  (if initfunction
-                      (funcall initfunction)
-                      +slot-unbound+))))
-          (!early-collect-inheritance 'standard-generic-function)))
-
-(defconstant +sgf-method-class-index+
-  (!bootstrap-slot-index 'standard-generic-function 'method-class))
-
-(defun early-gf-p (x)
-  (and (fsc-instance-p x)
-       (unbound-marker-p (clos-slots-ref (get-slots x) +sgf-method-class-index+))))
-
 (defconstant +sgf-methods-index+
-  (!bootstrap-slot-index 'standard-generic-function 'methods))
-
-(defmacro early-gf-methods (gf)
-  `(clos-slots-ref (get-slots ,gf) +sgf-methods-index+))
+  #.(!bootstrap-slot-index 'standard-generic-function 'methods))
 
 (defun safe-generic-function-methods (generic-function)
   (if (eq (class-of generic-function) *the-class-standard-generic-function*)
@@ -2018,13 +1818,10 @@ bootstrapping.
       (generic-function-methods generic-function)))
 
 (defconstant +sgf-arg-info-index+
-  (!bootstrap-slot-index 'standard-generic-function 'arg-info))
-
-(defmacro early-gf-arg-info (gf)
-  `(clos-slots-ref (get-slots ,gf) +sgf-arg-info-index+))
+  #.(!bootstrap-slot-index 'standard-generic-function 'arg-info))
 
 (defconstant +sgf-dfun-state-index+
-  (!bootstrap-slot-index 'standard-generic-function 'dfun-state))
+  #.(!bootstrap-slot-index 'standard-generic-function 'dfun-state))
 
 (defstruct (arg-info
             (:conc-name nil)
@@ -2078,12 +1875,8 @@ bootstrapping.
 
 (defun set-arg-info (gf &key new-method (lambda-list nil lambda-list-p)
                         argument-precedence-order)
-  (let* ((arg-info (if (eq **boot-state** 'complete)
-                       (gf-arg-info gf)
-                       (early-gf-arg-info gf)))
-         (methods (if (eq **boot-state** 'complete)
-                      (generic-function-methods gf)
-                      (early-gf-methods gf)))
+  (let* ((arg-info (gf-arg-info gf))
+         (methods (generic-function-methods gf))
          (was-valid-p (integerp (arg-info-number-optional arg-info)))
          (first-p (and new-method (null (cdr methods)))))
     (when (and (not lambda-list-p) methods)
@@ -2131,9 +1924,7 @@ bootstrapping.
 
 (defun check-method-arg-info (gf arg-info method)
   (multiple-value-bind (llks nreq nopt keywords)
-      (analyze-lambda-list (if (consp method)
-                               (early-method-lambda-list method)
-                               (method-lambda-list method)))
+      (analyze-lambda-list (method-lambda-list method))
     (flet ((lose (string &rest args)
              (%program-error "~@<attempt to add the method~2I~_~S~I~_~
                               to the generic function~2I~_~S;~I~_ but ~
@@ -2166,16 +1957,17 @@ bootstrapping.
                   gf-keywords)))))))
 
 (defconstant +sm-specializers-index+
-  (!bootstrap-slot-index 'standard-method 'specializers))
+  #.(!bootstrap-slot-index 'standard-method 'specializers))
 (defconstant +sm-%function-index+
-  (!bootstrap-slot-index 'standard-method '%function))
+  #.(!bootstrap-slot-index 'standard-method '%function))
 (defconstant +sm-qualifiers-index+
-  (!bootstrap-slot-index 'standard-method 'qualifiers))
+  #.(!bootstrap-slot-index 'standard-method 'qualifiers))
 
 ;;; FIXME: we don't actually need this; we could test for the exact
 ;;; class and deal with it as appropriate.  In fact we probably don't
 ;;; need it anyway because we only use this for METHOD-SPECIALIZERS on
 ;;; the standard reader method for METHOD-SPECIALIZERS.  Probably.
+#+sb-xc-host
 (dolist (s '(specializers %function))
   (aver (= (symbol-value (intern (format nil "+SM-~A-INDEX+" s)))
            (!bootstrap-slot-index 'standard-reader-method s)
@@ -2202,12 +1994,6 @@ bootstrapping.
       (clos-slots-ref (std-instance-slots method) +sm-qualifiers-index+)
       (method-qualifiers method)))
 
-(defconstant +sgf-name-index+
-  (!bootstrap-slot-index 'standard-generic-function 'name))
-(declaim (inline !early-gf-name))
-(defun !early-gf-name (gf)
-  (clos-slots-ref (get-slots gf) +sgf-name-index+))
-
 (defun set-arg-info1 (gf arg-info new-method methods was-valid-p first-p)
   (let* ((existing-p (and methods (cdr methods) new-method))
          (nreq (length (arg-info-metatypes arg-info)))
@@ -2219,18 +2005,12 @@ bootstrapping.
                    nil)))
     (when (arg-info-valid-p arg-info)
       (dolist (method (if new-method (list new-method) methods))
-        (let* ((specializers (if (or (eq **boot-state** 'complete)
-                                     (not (consp method)))
-                                 (safe-method-specializers method)
-                                 (early-method-specializers method t)))
-               (class (if (or (eq **boot-state** 'complete) (not (consp method)))
-                          (class-of method)
-                          (early-method-class method)))
+        (let* ((specializers (safe-method-specializers method))
+               (class (class-of method))
                (new-type
                 (when (and class
-                           (or (not (eq **boot-state** 'complete))
-                               (eq (generic-function-method-combination gf)
-                                   *standard-method-combination*)))
+                           (eq (generic-function-method-combination gf)
+                               *standard-method-combination*))
                   (cond ((or (eq class *the-class-standard-reader-method*)
                              (eq class *the-class-global-reader-method*))
                          'reader)
@@ -2248,18 +2028,13 @@ bootstrapping.
       (setf (arg-info-metatypes arg-info) metatypes)
       (setf (gf-info-simple-accessor-type arg-info) type)))
   (when (or (not was-valid-p) first-p)
-    (multiple-value-bind (c-a-m-emf std-p)
-        (if (early-gf-p gf)
-            (values t t)
-            (compute-applicable-methods-emf gf))
+    (multiple-value-bind (c-a-m-emf std-p) (compute-applicable-methods-emf gf)
       (setf (gf-info-static-c-a-m-emf arg-info) c-a-m-emf)
       (setf (gf-info-c-a-m-emf-std-p arg-info) std-p)
       (unless (gf-info-c-a-m-emf-std-p arg-info)
         (setf (gf-info-simple-accessor-type arg-info) t))))
   (unless was-valid-p
-    (let ((name (if (eq **boot-state** 'complete)
-                    (generic-function-name gf)
-                    (!early-gf-name gf))))
+    (let ((name (generic-function-name gf)))
       (setf (gf-precompute-dfun-and-emf-p arg-info)
             (cond
               ((and (consp name)
@@ -2267,7 +2042,7 @@ bootstrapping.
                             *internal-pcl-generalized-fun-name-symbols*))
                nil)
               (t (let* ((symbol (fun-name-block-name name))
-                        (package (symbol-package symbol))
+                        (package (cl:symbol-package symbol))
                         (pcl-package #.(find-package "SB-PCL")))
                    (and (or (eq package pcl-package)
                             (memq package (package-use-list pcl-package)))
@@ -2279,7 +2054,8 @@ bootstrapping.
                         ;; remain.
                         (not (find #\Space (symbol-name symbol))))))))))
   (setf (gf-info-fast-mf-p arg-info)
-        (or (not (eq **boot-state** 'complete))
+        ;; (MAKE-METHOD-LAMBDA may have no methods yet)
+        (or (null (generic-function-methods #'make-method-lambda))
             (let* ((method-class (generic-function-method-class gf))
                    (methods (compute-applicable-methods
                              #'make-method-lambda
@@ -2294,68 +2070,6 @@ bootstrapping.
                           (eq 'standard-method
                               (class-name (cadr specls)))))))))
   arg-info)
-
-;;; This is the early definition of ENSURE-GENERIC-FUNCTION-USING-CLASS.
-;;;
-;;; The STATIC-SLOTS field of the funcallable instances used as early
-;;; generic functions is used to store the early methods and early
-;;; discriminator code for the early generic function. The static
-;;; slots field of the fins contains a list whose:
-;;;    CAR    -   a list of the early methods on this early gf
-;;;    CADR   -   the early discriminator code for this method
-(defun ensure-generic-function-using-class (existing spec &rest keys
-                                            &key (lambda-list nil
-                                                              lambda-list-p)
-                                            argument-precedence-order
-                                            ((source source))
-                                            documentation
-                                            &allow-other-keys)
-  (declare (ignore keys))
-  (cond ((and existing (early-gf-p existing))
-         (when lambda-list-p
-           (set-arg-info existing :lambda-list lambda-list))
-         existing)
-        ((assoc spec *!generic-function-fixups* :test #'equal)
-         (if existing
-             (make-early-gf spec lambda-list lambda-list-p existing
-                            argument-precedence-order source
-                            documentation)
-             (bug "The function ~S is not already defined." spec)))
-        (existing
-         (bug "~S should be on the list ~S."
-              spec '*!generic-function-fixups*))
-        (t
-         (pushnew spec *!early-generic-functions* :test #'equal)
-         (make-early-gf spec lambda-list lambda-list-p nil
-                        argument-precedence-order source
-                        documentation))))
-
-(defun make-early-gf (name &optional lambda-list lambda-list-p
-                      function argument-precedence-order source-location
-                      documentation)
-  (let ((fin (allocate-standard-funcallable-instance *sgf-wrapper* name)))
-    (replace (fsc-instance-slots fin) *sgf-slots-init*)
-    (when function
-      (setf (%funcallable-instance-fun fin) function))
-    (setf (fdefinition name) fin)
-    (!bootstrap-set-slot 'standard-generic-function fin 'name name)
-    (!bootstrap-set-slot 'standard-generic-function fin
-                         'source source-location)
-    (!bootstrap-set-slot 'standard-generic-function fin
-                         '%documentation documentation)
-    (let ((arg-info (make-arg-info)))
-      (setf (early-gf-arg-info fin) arg-info)
-      (when lambda-list-p
-        (setf (info :function :type name)
-              (specifier-type
-               (ftype-declaration-from-lambda-list lambda-list name))
-              (info :function :where-from name) :defined-method)
-        (if argument-precedence-order
-            (set-arg-info fin
-                          :lambda-list lambda-list
-                          :argument-precedence-order argument-precedence-order)
-            (set-arg-info fin :lambda-list lambda-list))))
-    fin))
 
 (defun safe-gf-dfun-state (generic-function)
   (if (eq (class-of generic-function) *the-class-standard-generic-function*)
@@ -2372,49 +2086,32 @@ bootstrapping.
   (let ((new-state (if (and dfun (or cache info))
                        (list* dfun cache info)
                        dfun)))
-    (cond
-      ((eq **boot-state** 'complete)
-       ;; Check that we are under the lock.
-       #+sb-thread (aver (sb-thread:holding-mutex-p (gf-lock gf)))
-       (setf (safe-gf-dfun-state gf) new-state))
-      (t
-       (setf (clos-slots-ref (get-slots gf) +sgf-dfun-state-index+)
-             new-state))))
+    ;; Check that we are under the lock.
+    #+sb-thread (aver (sb-thread:holding-mutex-p (gf-lock gf)))
+    (setf (safe-gf-dfun-state gf) new-state))
   dfun)
 
 (defun gf-dfun-cache (gf)
-  (let ((state (if (eq **boot-state** 'complete)
-                   (safe-gf-dfun-state gf)
-                   (clos-slots-ref (get-slots gf) +sgf-dfun-state-index+))))
+  (let ((state (safe-gf-dfun-state gf)))
     (typecase state
       (function nil)
       (cons (cadr state)))))
 
 (defun gf-dfun-info (gf)
-  (let ((state (if (eq **boot-state** 'complete)
-                   (safe-gf-dfun-state gf)
-                   (clos-slots-ref (get-slots gf) +sgf-dfun-state-index+))))
+  (let ((state (safe-gf-dfun-state gf)))
     (typecase state
       (function nil)
       (cons (cddr state)))))
 
 (defun gf-lambda-list (gf)
-  (let ((arg-info (if (eq **boot-state** 'complete)
-                      (gf-arg-info gf)
-                      (early-gf-arg-info gf))))
+  (let ((arg-info (gf-arg-info gf)))
     (if (eq :no-lambda-list (arg-info-lambda-list arg-info))
-        (let ((methods (if (eq **boot-state** 'complete)
-                           (generic-function-methods gf)
-                           (early-gf-methods gf))))
+        (let ((methods (generic-function-methods gf)))
           (if (null methods)
               (progn
                 (warn "no way to determine the lambda list for ~S" gf)
                 nil)
-              (let* ((method (car (last methods)))
-                     (ll (if (consp method)
-                             (early-method-lambda-list method)
-                             (method-lambda-list method))))
-                (create-gf-lambda-list ll))))
+              (create-gf-lambda-list (method-lambda-list (car (last methods))))))
         (arg-info-lambda-list arg-info))))
 
 (defun note-gf-signature (fun-name lambda-list-p lambda-list)
@@ -2454,76 +2151,79 @@ bootstrapping.
           (info :function :where-from fun-name) :defined-method)
     fun-name))
 
-(labels ((resolve-class (context class-or-name environment)
-           (cond ((symbolp class-or-name)
-                  (find-class class-or-name t environment))
-                 ((classp class-or-name)
-                  class-or-name)
-                 (t
-                  (error "~@<The ~A (~S) was neither a class nor a ~
-                          symbol that names a class.~@:>"
-                         context class-or-name))))
-         (resolve-and-finalize-class (class-or-name environment)
-           (let ((class (resolve-class ":GENERIC-FUNCTION-CLASS argument"
-                                       class-or-name environment)))
-             (if (class-has-a-forward-referenced-superclass-p class)
-                 ;; FIXME: reference MOP documentation -- this is an
-                 ;; additional requirement on our users
-                 (error "~@<The generic function class ~A is not ~
-                         finalizeable~@:>"
-                        class)
-                 (ensure-class-finalized class))))
-         (normalize-options (&rest options &key
-                                   environment
-                                   (lambda-list nil lambda-list-p)
-                                   (generic-function-class 'standard-generic-function)
-                                   &allow-other-keys)
-           (let ((class (resolve-and-finalize-class
-                         generic-function-class environment)))
-             (collect ((initargs))
-               (doplist (key value) options
-                 (case key
-                   ((:environment :generic-function-class))
-                   (:method-combination
-                    (initargs
-                     key
-                     (etypecase value
-                       (cons
-                        (destructuring-bind (type . options) value
-                          (find-method-combination
-                           (class-prototype class) type options)))
-                       (method-combination
-                        value))))
-                   (:method-class
-                    (initargs key (resolve-class ":METHOD-CLASS argument"
-                                                 value environment)))
-                   (t
-                    (initargs key value))))
-               (values class lambda-list lambda-list-p (initargs))))))
+(defun resolve-gf-option-class (context class-or-name environment)
+  (cond ((symbolp class-or-name)
+         (find-class class-or-name t environment))
+        ((classp class-or-name)
+         class-or-name)
+        (t
+         (error "~@<The ~A (~S) was neither a class nor a ~
+                 symbol that names a class.~@:>"
+                context class-or-name))))
 
-  (defun real-ensure-gf-using-class--generic-function
-      (existing fun-name &rest options &key &allow-other-keys)
-    (multiple-value-bind
-          (generic-function-class lambda-list lambda-list-p initargs)
-        (apply #'normalize-options options)
-      (unless (eq (class-of existing) generic-function-class)
-        (change-class existing generic-function-class))
-      (prog1
-          (apply #'reinitialize-instance existing initargs)
-        (note-gf-signature fun-name lambda-list-p lambda-list))))
+(defun resolve-and-finalize-gf-class (class-or-name environment)
+  (let ((class (resolve-gf-option-class ":GENERIC-FUNCTION-CLASS argument"
+                                        class-or-name environment)))
+    (if (class-has-a-forward-referenced-superclass-p class)
+        ;; FIXME: reference MOP documentation -- this is an
+        ;; additional requirement on our users
+        (error "~@<The generic function class ~A is not ~
+                finalizeable~@:>"
+               class)
+        (ensure-class-finalized class))))
 
-  (defun real-ensure-gf-using-class--null
-      (existing fun-name &rest options &key &allow-other-keys)
-    (declare (ignore existing))
-    (multiple-value-bind
-          (generic-function-class lambda-list lambda-list-p initargs)
-        (apply #'normalize-options options)
-      (prog1
-          (setf (fdefinition fun-name)
-                (apply #'make-instance generic-function-class
-                       :name fun-name initargs))
-        (note-gf-signature fun-name lambda-list-p lambda-list)))))
-
+(defun normalize-gf-options (&rest options &key
+                             environment
+                             (lambda-list nil lambda-list-p)
+                             (generic-function-class 'standard-generic-function)
+                             &allow-other-keys)
+  (let ((class (resolve-and-finalize-gf-class
+                generic-function-class environment)))
+    (collect ((initargs))
+      (doplist (key value) options
+        (case key
+          ((:environment :generic-function-class))
+          (:method-combination
+           (initargs
+            key
+            (etypecase value
+              (cons
+               (destructuring-bind (type . options) value
+                 (find-method-combination
+                  (class-prototype class) type options)))
+              (method-combination
+               value))))
+          (:method-class
+           (initargs key (resolve-gf-option-class ":METHOD-CLASS argument"
+                                                  value environment)))
+          (t
+           (initargs key value))))
+      (values class lambda-list lambda-list-p (initargs)))))
+
+(defmethod ensure-generic-function-using-class
+    ((generic-function generic-function) fun-name
+     &rest options &key &allow-other-keys)
+  (multiple-value-bind
+        (generic-function-class lambda-list lambda-list-p initargs)
+      (apply #'normalize-gf-options options)
+    (unless (eq (class-of generic-function) generic-function-class)
+      (change-class generic-function generic-function-class))
+    (prog1
+        (apply #'reinitialize-instance generic-function initargs)
+      (note-gf-signature fun-name lambda-list-p lambda-list))))
+
+(defmethod ensure-generic-function-using-class
+    ((generic-function null) fun-name
+     &rest options &key &allow-other-keys)
+  (multiple-value-bind
+        (generic-function-class lambda-list lambda-list-p initargs)
+      (apply #'normalize-gf-options options)
+    (prog1
+        (setf (fdefinition fun-name)
+              (apply #'make-instance generic-function-class
+                     :name fun-name initargs))
+      (note-gf-signature fun-name lambda-list-p lambda-list))))
+
 (defun safe-gf-arg-info (generic-function)
   (if (eq (class-of generic-function) *the-class-standard-generic-function*)
       (clos-slots-ref (fsc-instance-slots generic-function)
@@ -2545,9 +2245,7 @@ bootstrapping.
 (defun get-generic-fun-info (gf)
   ;; values   nreq applyp metatypes nkeys arg-info
   (multiple-value-bind (applyp metatypes arg-info)
-      (let* ((arg-info (if (early-gf-p gf)
-                           (early-gf-arg-info gf)
-                           (safe-gf-arg-info gf)))
+      (let* ((arg-info (safe-gf-arg-info gf))
              (metatypes (arg-info-metatypes arg-info)))
         (values (arg-info-applyp arg-info)
                 metatypes
@@ -2564,65 +2262,12 @@ bootstrapping.
               arg-info))))
 
 (defun generic-function-nreq (gf)
-  (let* ((arg-info (if (early-gf-p gf)
-                       (early-gf-arg-info gf)
-                       (safe-gf-arg-info gf)))
+  (let* ((arg-info (safe-gf-arg-info gf))
          (metatypes (arg-info-metatypes arg-info)))
     (declare (list metatypes))
     (length metatypes)))
 
-(defun !early-make-a-method (class qualifiers arglist specializers initargs doc
-                            &key slot-name object-class method-class-function
-                            ((source source)))
-  (aver (notany #'sb-pcl::eql-specializer-p specializers))
-  (binding*
-      ;; Figure out whether we got class objects or class names as the
-      ;; specializers and set parsed and unparsed appropriately. If we
-      ;; got class objects, then we can compute unparsed, but if we
-      ;; got class names we don't try to compute parsed.
-      (((parsed unparsed)
-        (if (every #'classp specializers)
-            (values specializers
-                    (mapcar (lambda (s)
-                              (if (eq s t) t (class-name s)))
-                            specializers))
-            (values () specializers)))
-       (result
-        (list :early-method
-
-              ;; SECOND
-              (getf initargs :function)
-              ;; THIRD
-              (let ((mf (getf initargs :function)))
-                (aver mf)
-                (and (typep mf '%method-function)
-                     (%method-function-fast-function mf)))
-
-              ;; FOURTH
-              ;; the parsed specializers. This is used by
-              ;; EARLY-METHOD-SPECIALIZERS to cache the parse.
-              ;; Note that this only comes into play when there is
-              ;; more than one early method on an early gf.
-              parsed
-
-              ;; FIFTH
-              ;; A list to which REAL-MAKE-A-METHOD can be applied
-              ;; to make a real method corresponding to this early
-              ;; one.
-              (append
-               (list class qualifiers arglist unparsed
-                     initargs doc)
-               (when slot-name
-                 (list :slot-name slot-name :object-class object-class
-                       :method-class-function method-class-function))
-               (list 'source source))
-
-              ;; SIXTH
-              (cons nil nil))))
-    (initialize-method-function initargs result)
-    result))
-
-(defun real-make-a-method
+(defun make-a-method
        (class qualifiers lambda-list specializers initargs doc
         &rest args &key slot-name object-class method-class-function
                         ((source source)))
@@ -2647,223 +2292,6 @@ bootstrapping.
              :lambda-list lambda-list :specializers specializers
              :documentation doc (append args initargs))))
 
-(defun early-method-function (early-method)
-  (values (cadr early-method) (caddr early-method)))
-
-(defun early-method-class (early-method)
-  (find-class (car (fifth early-method))))
-
-(defun early-method-standard-accessor-p (early-method)
-  (let ((class (first (fifth early-method))))
-    (or (eq class 'standard-reader-method)
-        (eq class 'standard-writer-method))))
-
-(defun early-method-standard-accessor-slot-name (early-method)
-  (eighth (fifth early-method)))
-
-;;; Fetch the specializers of an early method. This is basically just
-;;; a simple accessor except that when the second argument is t, this
-;;; converts the specializers from symbols into class objects. The
-;;; class objects are cached in the early method, this makes
-;;; bootstrapping faster because the class objects only have to be
-;;; computed once.
-;;;
-;;; NOTE:
-;;;  The second argument should only be passed as T by
-;;;  early-lookup-method. This is to implement the rule that only when
-;;;  there is more than one early method on a generic function is the
-;;;  conversion from class names to class objects done. This
-;;;  corresponds to the fact that we are only allowed to have one
-;;;  method on any generic function up until the time classes exist.
-(defun early-method-specializers (early-method &optional objectsp)
-  (if (and (listp early-method)
-           (eq (car early-method) :early-method))
-      (cond ((eq objectsp t)
-             (or (fourth early-method)
-                 (setf (fourth early-method)
-                       (mapcar #'find-class (cadddr (fifth early-method))))))
-            (t
-             (fourth (fifth early-method))))
-      (error "~S is not an early-method." early-method)))
-
-(defun early-method-qualifiers (early-method)
-  (second (fifth early-method)))
-
-(defun early-method-lambda-list (early-method)
-  (third (fifth early-method)))
-
-(defun early-method-initargs (early-method)
-  (fifth (fifth early-method)))
-
-(defun (setf early-method-initargs) (new-value early-method)
-  (setf (fifth (fifth early-method)) new-value))
-
-(defun !early-add-named-method (generic-function-name qualifiers
-                               specializers arglist &rest initargs
-                               &key documentation ((source source))
-                               &allow-other-keys)
-  (let* (;; we don't need to deal with the :generic-function-class
-         ;; argument here because the default,
-         ;; STANDARD-GENERIC-FUNCTION, is right for all early generic
-         ;; functions.  (See REAL-ADD-NAMED-METHOD)
-         (gf (ensure-generic-function generic-function-name))
-         (existing
-           (dolist (m (early-gf-methods gf))
-             (when (and (equal (early-method-specializers m) specializers)
-                        (equal (early-method-qualifiers m) qualifiers))
-               (return m)))))
-    (setf (getf (getf initargs 'plist) :name)
-          (make-method-spec gf qualifiers specializers))
-    (let ((new (make-a-method 'standard-method qualifiers arglist
-                              specializers initargs documentation
-                              'source source)))
-      (when existing (remove-method gf existing))
-      (add-method gf new))))
-
-(defmacro skip-update-dfun-in-add/remove-method (f)
-  `(assoc (!early-gf-name ,f) *!generic-function-fixups* :test #'equal))
-
-;;; This is the early version of ADD-METHOD. Later this will become a
-;;; generic function. See !FIX-EARLY-GENERIC-FUNCTIONS which has
-;;; special knowledge about ADD-METHOD.
-(defun add-method (generic-function method)
-  (when (not (fsc-instance-p generic-function))
-    (error "Early ADD-METHOD didn't get a funcallable instance."))
-  (when (not (and (listp method) (eq (car method) :early-method)))
-    (error "Early ADD-METHOD didn't get an early method."))
-  (push method (early-gf-methods generic-function))
-  (set-arg-info generic-function :new-method method)
-  (unless (skip-update-dfun-in-add/remove-method generic-function)
-    (update-dfun generic-function)))
-
-;;; This is the early version of REMOVE-METHOD. See comments on
-;;; the early version of ADD-METHOD.
-(defun remove-method (generic-function method)
-  (when (not (fsc-instance-p generic-function))
-    (error "An early remove-method didn't get a funcallable instance."))
-  (when (not (and (listp method) (eq (car method) :early-method)))
-    (error "An early remove-method didn't get an early method."))
-  (setf (early-gf-methods generic-function)
-        (remove method (early-gf-methods generic-function)))
-  (set-arg-info generic-function)
-  (unless (skip-update-dfun-in-add/remove-method generic-function)
-    (update-dfun generic-function)))
-
-;;; This is the early version of GET-METHOD. See comments on the early
-;;; version of ADD-METHOD.
-(defun get-method (generic-function qualifiers specializers
-                                    &optional (errorp t))
-  (if (early-gf-p generic-function)
-      (or (dolist (m (early-gf-methods generic-function))
-            (when (and (or (equal (early-method-specializers m nil)
-                                  specializers)
-                           (equal (early-method-specializers m t)
-                                  specializers))
-                       (equal (early-method-qualifiers m) qualifiers))
-              (return m)))
-          (if errorp
-              (error "can't get early method")
-              nil))
-      (real-get-method generic-function qualifiers specializers errorp)))
-
-;; minor KLUDGE: a separate code component for this function allows GCing
-;; a few symbols and their associated code that would otherwise be retained:
-;;  *!EARLY-{GENERIC-}FUNCTIONS*, *!GENERIC-FUNCTION-FIXUPS*
-(defun early-gf-primary-slow-method-fn (fn)
-  (lambda (args next-methods)
-    (declare (ignore next-methods))
-    (apply fn args)))
-
-(defun !fix-early-generic-functions ()
-  (let ((accessors nil))
-    ;; Rearrange *!EARLY-GENERIC-FUNCTIONS* to speed up
-    ;; FIX-EARLY-GENERIC-FUNCTIONS.
-    (dolist (early-gf-spec *!early-generic-functions*)
-      (when (every #'early-method-standard-accessor-p
-                   (early-gf-methods (fdefinition early-gf-spec)))
-        (push early-gf-spec accessors)))
-    (dolist (spec (nconc accessors
-                         '(accessor-method-slot-name
-                           generic-function-methods
-                           method-specializers
-                           specializer-type
-                           specializer-class
-                           slot-definition-location
-                           slot-definition-name
-                           class-slots
-                           gf-arg-info
-                           class-precedence-list
-                           slot-boundp-using-class
-                           (setf slot-value-using-class)
-                           slot-value-using-class)))
-      (/show spec)
-      (setq *!early-generic-functions*
-            (cons spec
-                  (delete spec *!early-generic-functions* :test #'equal))))
-
-    (dolist (early-gf-spec *!early-generic-functions*)
-      (/show early-gf-spec)
-      (let* ((gf (fdefinition early-gf-spec))
-             (methods (mapcar (lambda (early-method)
-                                (let ((args (copy-list (fifth
-                                                        early-method))))
-                                  (setf (fourth args)
-                                        (early-method-specializers
-                                         early-method t))
-                                  (apply #'real-make-a-method args)))
-                              (early-gf-methods gf))))
-        (setf (generic-function-method-class gf) *the-class-standard-method*)
-        (let ((mc *standard-method-combination*))
-          (setf (generic-function-method-combination gf) mc)
-          (add-to-weak-hashset gf (method-combination-%generic-functions mc)))
-        (set-methods gf methods)))
-
-    (dolist (fn *!early-functions*)
-      (/show fn)
-      (setf (fdefinition (car fn)) (fdefinition (caddr fn))))
-
-    (loop for (fspec method-combination . methods) in *!generic-function-fixups*
-          for gf = (fdefinition fspec) do
-          (labels ((translate-source-location (function)
-                     ;; This is lifted from sb-introspect, OAOO and all that.
-                     (let ((code (fun-code-header (sb-kernel::%fun-fun function)))
-                           (debug-fun (sb-di::fun-debug-fun function)))
-                       (sb-c::%make-definition-source-location
-                        (sb-c::debug-source-namestring
-                         (sb-c::debug-info-source (sb-kernel:%code-debug-info code)))
-                        (sb-c::compiled-debug-fun-tlf-number
-                         (sb-di::compiled-debug-fun-compiler-debug-fun debug-fun))
-                        (handler-case (sb-di::code-location-form-number
-                                       (sb-di::debug-fun-start-location debug-fun))
-                          (sb-di::unknown-code-location (cond)
-                            (declare (ignore cond))
-                            (sb-c::compiled-debug-fun-blocks
-                             (sb-di::compiled-debug-fun-compiler-debug-fun debug-fun)))))))
-                   (make-method (spec)
-                     (destructuring-bind
-                         (lambda-list specializers qualifiers fun-name) spec
-                       (let* ((specializers (mapcar #'find-class specializers))
-                              (fun-name (or fun-name fspec))
-                              (fun (fdefinition fun-name))
-                              (initargs (list :function
-                                              (set-fun-name
-                                               (early-gf-primary-slow-method-fn fun)
-                                               `(call ,fun-name)))))
-                         (declare (type function fun))
-                         (make-a-method
-                          'standard-method
-                          qualifiers lambda-list specializers initargs nil
-                          'source (translate-source-location fun))))))
-            (let ((mc (ecase method-combination
-                        (standard *standard-method-combination*)
-                        (or *or-method-combination*))))
-              (setf (generic-function-method-class gf) *the-class-standard-method*
-                    (generic-function-method-combination gf) mc)
-              (add-to-weak-hashset gf (method-combination-%generic-functions mc)))
-            (set-methods gf (mapcar #'make-method methods)))))
-
-  (/show "leaving !FIX-EARLY-GENERIC-FUNCTIONS"))
-
 (defun parse-specializers (generic-function specializers)
   (declare (list specializers))
   (flet ((parse (spec)
@@ -2884,7 +2312,6 @@ bootstrapping.
   (def 1 extract-lambda-list)
   (def 2 extract-specializer-names))
 
-(setq **boot-state** 'early)
 
 ;;; FIXME: In here there was a #-CMU definition of SYMBOL-MACROLET
 ;;; which used %WALKER stuff. That suggests to me that maybe the code

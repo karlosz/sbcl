@@ -2036,7 +2036,6 @@ or they must be declared locally notinline at each call site.~@:>"
 (defun global-ftype (name &aux xform)
   (multiple-value-bind (type foundp) (info :function :type name)
     (cond
-     #-sb-xc-host ; PCL "doesn't exist" yet
      ((eq type :generic-function) (sb-pcl::compute-gf-ftype name))
      ((consp type) ; not parsed type
       ;; This case is used only for DEFKNOWN. It allows some out-of-order
@@ -2338,11 +2337,7 @@ or they must be declared locally notinline at each call site.~@:>"
                  ,@(mapcar (lambda (dsd)
                              `(setf (,(dsd-accessor-name dsd) object) ,(dsd-name dsd)))
                            (dd-slots dd))
-                 object))))
-       (!target-defstruct-altmetaclass ',dd ,@(accessor-definitions dd nil)))))
-#+sb-xc-host
-(defun !target-defstruct-altmetaclass (&rest args)
-  (declare (ignore args)))
+                 object)))))))
 
 ;;;; Finalizing bootstrapping
 
@@ -2446,6 +2441,8 @@ or they must be declared locally notinline at each call site.~@:>"
         (let* ((layout (cdr pair))
                (dd (layout-info layout)))
           (cond
+            ;; PCL's classes (class-init.lisp's classoids)
+            ((typep (car pair) 'standard-classoid))
             (dd
              (let* ((*print-pretty* nil) ; output should be insensitive to host pprint
                     (*print-readably* t)
@@ -2471,12 +2468,20 @@ or they must be declared locally notinline at each call site.~@:>"
 ;; Emulate variable-length structures for COMPILED-DEBUG-INFO.
 (defun %instance-length (instance)
   (declare (notinline layout-length))
+  ;; a standard instance: its layout and slot vector (src/code/cross-pcl.lisp)
+  (when (sb-pcl::host-instance-p instance)
+    (return-from %instance-length (1+ sb-vm:instance-data-start)))
   (let ((basic (layout-length (%instance-layout instance))))
     (if (sb-c::compiled-debug-info-p instance)
         (+ (1- basic)
            (length (the simple-vector (sb-c::compiled-debug-info-rest instance))))
         basic)))
 (defun %instance-ref (instance index)
+  ;; a standard instance's slot vector, as low.lisp's STD-INSTANCE-SLOTS
+  ;; reads it (src/code/cross-pcl.lisp)
+  (when (sb-pcl::host-instance-p instance)
+    (aver (= index sb-vm:instance-data-start))
+    (return-from %instance-ref (sb-pcl::host-instance-slots instance)))
   (let* ((layout (%instance-layout instance))
          (map (layout-index->accessor-map layout)))
     (when (zerop (length map)) ; construct it on demand
@@ -2491,7 +2496,17 @@ or they must be declared locally notinline at each call site.~@:>"
         (aref (sb-c::compiled-debug-info-rest instance) (- index (1- (length map))))
         (funcall (aref map index) instance)))))
 
-(defun %raw-instance-ref/word (instance index) (%instance-ref instance index))
+;;; ... and the target's word of an untagged slot: a fixnum slot's (one the
+;;; layout's bitmap says is not a pointer) as the target's fixnum, a raw
+;;; slot's as it is
+(defun %raw-instance-ref/word (instance index)
+  (let ((value (%instance-ref instance index))
+        (dsd (find index (dd-slots (layout-%info (%instance-layout instance)))
+                   :key #'dsd-index)))
+    (cond ((not (integerp value)) value)
+          ((and dsd (eq (dsd-raw-type dsd) t))
+           (ldb (byte sb-vm:n-word-bits 0) (ash value sb-vm:n-fixnum-tag-bits)))
+          (t (ldb (byte sb-vm:n-word-bits 0) value)))))
 ) ; end PROGN
 
 (/show0 "code/defstruct.lisp end of file")

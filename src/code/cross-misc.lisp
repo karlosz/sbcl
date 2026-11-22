@@ -89,12 +89,12 @@
   '(or (and structure-object (not target-num))
        package))
 (defun %instancep (x)
-  (typep x 'instance))
+  (or (typep x 'instance) (sb-pcl::host-instance-p x))) ; cross-pcl.lisp
 
 (deftype funcallable-instance ()
   (error "not clear how to represent FUNCALLABLE-INSTANCE type"))
-(defun funcallable-instance-p (x)
-  (error "Called FUNCALLABLE-INSTANCE-P ~s" x))
+(defun funcallable-instance-p (x) ; bridge PCL's (cross-pcl.lisp)
+  (and (sb-pcl::host-funcallable-record x) t))
 
 (defun simple-fun-p (x)
   (if (symbolp x) nil (error "Called SIMPLE-FUN-P on ~S" x)))
@@ -291,7 +291,9 @@
 ;;   - COMMA
 (defun %instance-layout (instance)
   (declare (notinline classoid-layout))
-  (classoid-layout (find-classoid (type-of instance))))
+  (if (sb-pcl::host-instance-p instance) ; cross-pcl.lisp
+      (sb-pcl::host-instance-wrapper instance)
+      (classoid-layout (find-classoid (type-of instance)))))
 
 (defun %find-position (item seq from-end start end key test)
   (let ((position (position item seq :from-end from-end
@@ -414,6 +416,21 @@
 (defmacro with-system-mutex ((lock) &body body)
   (declare (ignore lock))
   `(progn ,@body))
+(defmacro sb-thread::with-recursive-system-lock ((lock) &body body)
+  `(progn ,lock ,@body)) ; (LOCK is evaluated)
+;;; Compare-and-swap, without the atomicity
+(defun host-cas-expansion (place old new)
+  (let ((o (gensym)) (n (gensym)) (current (gensym)))
+    `(let* ((,o ,old) (,n ,new) (,current ,place))
+       (when (eq ,current ,o) (setf ,place ,n))
+       ,current)))
+(defmacro sb-ext:compare-and-swap (place old new) (host-cas-expansion place old new))
+(defmacro sb-ext:cas (place old new) (host-cas-expansion place old new))
+(defmacro sb-vm:without-arena (&body body) `(progn ,@body))
+(define-modify-macro sb-int:mixf (y) sb-int:mix)
+(defun sb-thread::call-with-recursive-system-lock (function lock)
+  (declare (ignore lock))
+  (funcall function))
 
 ;;; Used by our lockfree memoization functions (define-hash-cache)
 (defmacro sb-thread:barrier ((kind) &body body)
@@ -477,3 +494,23 @@
   `(dolist (,var ,rest-var ,@(when result
                                `(,result)))
      ,@body))
+
+;;; Shadowed CLOS names the cross-compiler calls: the host's, as its objects
+;;; are host objects.
+(macrolet ((def (&rest names)
+             `(progn
+                ,@(mapcar (lambda (name)
+                            `(setf (fdefinition ',name)
+                                   (lambda (&rest args)
+                                     (apply #',(sb-impl::uncross-pcl-name name) args))))
+                          names))))
+  (def sb-xc:print-object sb-xc:close sb-xc:interactive-stream-p
+    sb-xc:stream-element-type sb-xc:documentation
+    sb-xc:cell-error-name sb-xc:simple-condition-format-arguments
+    sb-xc:simple-condition-format-control sb-xc:stream-error-stream
+    sb-xc:type-error-datum sb-xc:type-error-expected-type))
+(defun (setf sb-xc:documentation) (new-value x doc-type)
+  (setf (cl:documentation x doc-type) new-value))
+;;; (defsetfs.lisp's, which the host lacks)
+(defun (setf sb-xc:slot-value) (new-value object slot-name)
+  (sb-pcl::set-slot-value object slot-name new-value))
