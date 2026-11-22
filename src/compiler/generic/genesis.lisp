@@ -315,7 +315,7 @@
   (+ (gspace-byte-address gspace)
      (ash (gspace-free-word-index gspace) sb-vm:word-shift)))
 
-(cl:defmethod print-object ((gspace gspace) stream)
+(defmethod print-object ((gspace gspace) stream)
   (print-unreadable-object (gspace stream :type t)
     (format stream "@#x~X ~S" (gspace-byte-address gspace) (gspace-name gspace))))
 
@@ -717,8 +717,11 @@
 ;;;
 ;;; Each TOPLEVEL-THING can be a function to be executed or a fixup or
 ;;; loadtime value, represented by (CONS KEYWORD ..).
-(declaim (special *!cold-toplevels* *cold-methods*))
-
+(declaim (special *!cold-toplevels*))
+;;; names of the conditions src/cold/host-pcl-dump.lisp wrote, which are
+;;; types in the core.  (They needn't be to genesis, which would want their
+;;; classoids.)
+(defvar *cold-condition-names* nil)
 
 ;;;; miscellaneous stuff to read and write the core memory
 (declaim (ftype (function (descriptor sb-vm:word) descriptor) read-wordindexed))
@@ -1205,11 +1208,13 @@ core and return a descriptor to it."
 ;;; Compute bits to store into the HASH slot (as opposed to what the hash is
 ;;; logically) of a symbol. For x86-64 this means XORing with some of NIL's bits
 ;;; - just the ones that overlap the hash - so that linkage index reads as 0.
-(defun symhash-bits (name descriptor)
+(defun symhash-bits (name package-name)
   ;; "why not just call sb-c::symbol-name-hash?" you ask? because: no symbol.
-  (let ((name-hash (sb-c::calc-symbol-name-hash name (length name)))
-        (salt (sb-impl::murmur3-fmix-word (descriptor-bits descriptor)))
-        (prng-byte sb-impl::symbol-hash-prng-byte))
+  (let* ((name-hash (sb-c::calc-symbol-name-hash name (length name)))
+         ;; of the name, not the address, so that the cross-compiler knows
+         ;; the target's SYMBOL-HASH (cross-sxhash.lisp)
+         (salt (sb-c::symbol-hash-salt name-hash package-name))
+         (prng-byte sb-impl::symbol-hash-prng-byte))
     ;; 64-bit: Low 4 bytes to high 4 bytes of slot
     ;; 32-bit: name-hash to high 29 bits
     ;; plus salt the hash any way you want as long as the build is reproducible.
@@ -1230,7 +1235,8 @@ core and return a descriptor to it."
 ;;; Even though all symbols are the same size now, I still envision the possibility
 ;;; of reducing gensyms to 4 words, though I'm not sure what to do if information
 ;;; is later attached (function, value, plist)
-(defun allocate-symbol (size cold-package name &key (gspace (symbol-value *cold-symbol-gspace*)))
+(defun allocate-symbol (size cold-package name &key (gspace (symbol-value *cold-symbol-gspace*))
+                                                    package-name)
   (declare (simple-string name))
   (let ((symbol (allocate-otherptr gspace size sb-vm:symbol-widetag)))
     (when core-file-name
@@ -1238,7 +1244,7 @@ core and return a descriptor to it."
              (pkg-id (if cold-package
                          (descriptor-fixnum (read-slot cold-package :id))
                          sb-impl::+package-id-none+)))
-        (write-wordindexed/raw symbol sb-vm:symbol-hash-slot (symhash-bits name symbol))
+        (write-wordindexed/raw symbol sb-vm:symbol-hash-slot (symhash-bits name package-name))
         (write-wordindexed symbol sb-vm:symbol-value-slot *unbound-marker*)
         (write-wordindexed symbol sb-vm:symbol-info-slot *nil-descriptor*)
         (set-symbol-pkgid symbol pkg-id)
@@ -1307,29 +1313,6 @@ core and return a descriptor to it."
 ;;; to the host's COLD-LAYOUT proxy for that layout.
 (defvar *cold-layout-by-addr*)
 
-;;; Initial methods require that we sort possible methods by the depthoid.
-;;; Most of the objects printed in cold-init are ordered hierarchically in our
-;;; type lattice; the major exceptions are ARRAY and VECTOR at depthoid -1.
-;;; Of course we need to print VECTORs because a STRING is a vector,
-;;; and vector has to precede ARRAY. Kludge it for now.
-(defun class-depthoid (class-name) ; DEPTHOID-ish thing, any which way you can
-  (case class-name
-    (vector 1/2)
-    (array  1/4)
-    ;; The depthoid of CONDITION has to be faked. The proper value is 1.
-    ;; But STRUCTURE-OBJECT is also at depthoid 1, and its predicate
-    ;; is %INSTANCEP (which is too weak), so to select the correct method
-    ;; we have to make CONDITION more specific.
-    ;; In reality it is type disjoint from structure-object.
-    (condition 2)
-    (t
-     (acond ((gethash class-name *cold-layouts*)
-             (cold-layout-depthoid it))
-            ((info :type :compiler-layout class-name)
-             (layout-depthoid it))
-            (t
-             (error "Unknown depthoid for ~S" class-name))))))
-
 (declaim (ftype function read-slot %write-slots write-slots))
 (flet ((infer-metadata (x)
          (type-dd-slots-or-lose
@@ -1386,15 +1369,22 @@ core and return a descriptor to it."
                      :inherits (cddr flags+depthoid+inherits))))))))
 
 (defvar *vacuous-slot-table*)
+(defun vacuous-slot-table ()
+  (if (boundp '*vacuous-slot-table*)
+      *vacuous-slot-table*
+      (setq *vacuous-slot-table* (host-constant-to-core '#(1 nil)))))
 (defun cold-layout-gspace ()
   (cond ((boundp '*permgen*) *permgen*)
         #+compact-instance-header ((boundp '*immobile-fixedobj*) *immobile-fixedobj*)
         (t *dynamic*)))
-(declaim (ftype (function (symbol layout-depthoid integer index integer descriptor)
+(declaim (ftype (function (symbol layout-depthoid integer index integer descriptor
+                                  &optional t t)
                           descriptor)
                 make-cold-layout))
 
-(defun make-cold-layout (name depthoid flags length bitmap inherits)
+(defun make-cold-layout (name depthoid flags length bitmap inherits &optional (id-p t) existing)
+  ;; EXISTING: a cold layout to fill in rather than allocate, e.g. the one
+  ;; compiled code refers to for a PCL class (see host-pcl-dump.lisp)
   ;; Layouts created in genesis can't vary in length due to the number of ancestor
   ;; types in the IS-A vector. They may vary in length due to the bitmap word count.
   ;; But we can at least assert that there is one less thing to worry about.
@@ -1402,12 +1392,19 @@ core and return a descriptor to it."
   (aver (cold-simple-vector-p inherits))
   (let* ((fixed-words (sb-kernel::type-dd-length layout))
          (bitmap-words (ceiling (1+ (integer-length bitmap)) sb-vm:n-word-bits))
-         (result (allocate-struct (+ fixed-words bitmap-words)
-                                  (or (awhen (gethash 'layout *cold-layouts*)
-                                        (cold-layout-descriptor it))
-                                      (make-fixnum-descriptor 0))
-                                  (cold-layout-gspace)))
-         (this-id (sb-kernel::choose-layout-id name (logtest flags +condition-layout-flag+)))
+         (result (if existing
+                     (progn
+                       (aver (= (ceiling (1+ (integer-length (cold-layout-bitmap existing)))
+                                         sb-vm:n-word-bits)
+                                bitmap-words))
+                       (cold-layout-descriptor existing))
+                     (allocate-struct (+ fixed-words bitmap-words)
+                                      (or (awhen (gethash 'layout *cold-layouts*)
+                                            (cold-layout-descriptor it))
+                                          (make-fixnum-descriptor 0))
+                                      (cold-layout-gspace))))
+         (this-id (and id-p
+                       (sb-kernel::choose-layout-id name (logtest flags +condition-layout-flag+))))
          (hash (make-fixnum-descriptor (sb-impl::hash-layout-name name))))
 
     (let ((proxy (%make-cold-layout :id this-id
@@ -1440,18 +1437,9 @@ core and return a descriptor to it."
                     :clos-hash hash
                     :invalid *nil-descriptor*
                     :inherits inherits
-                    :%info *nil-descriptor*)
-
-      (when (member name '(null list symbol pathname))
-        ;; Assign an empty slot-table.  Why this is done only for four
-        ;; classoids is ... too complicated to explain here in a few words,
-        ;; but revision 18c239205d9349abc017b07e7894a710835c5205 broke it.
-        ;; Keep this in sync with MAKE-SLOT-TABLE in pcl/slots-boot.
-        (%write-slots layout-metadata result
-                      :slot-table (if (boundp '*vacuous-slot-table*)
-                                      *vacuous-slot-table*
-                                      (setq *vacuous-slot-table*
-                                            (host-constant-to-core '#(1 nil))))))
+                    :%info *nil-descriptor*
+                    ;; as MAKE-LAYOUT's
+                    :slot-table (vacuous-slot-table))
 
       (let ((byte-offset (+ (descriptor-byte-offset result) (sb-vm::id-bits-offset))))
         (when this-id
@@ -1467,22 +1455,6 @@ core and return a descriptor to it."
     (integer-bits-to-core bitmap result (1+ fixed-words) bitmap-words)
 
     result))
-
-(defun predicate-for-specializer (type-name)
-  (let ((classoid (find-classoid type-name nil)))
-    (typecase classoid
-      (structure-classoid
-       (dd-predicate-name (sb-kernel::layout-%info (classoid-layout classoid))))
-      (built-in-classoid
-       (let ((translation (specifier-type type-name)))
-         (aver (not (contains-unknown-type-p translation)))
-         (let ((predicate (find translation sb-c::*backend-type-predicates*
-                                :test #'type= :key #'car)))
-           (cond (predicate (cdr predicate))
-                 ((eq type-name 'stream) 'streamp)
-                 ((eq type-name 'pathname) 'pathnamep)
-                 ((eq type-name 't) 'constantly-t)
-                 (t (error "No predicate for builtin: ~S" type-name)))))))))
 
 ;;; Map from host object to target object
 (defvar *host->cold-ctype*)
@@ -1521,6 +1493,12 @@ core and return a descriptor to it."
   (cond
     ((null obj) *nil-descriptor*)
     ((gethash obj *host->cold-ctype*))
+    ;; one that host PCL's writer made already
+    ((and (classoid-p obj)
+          (eq (find-classoid (classoid-name obj) nil) obj)
+          (host-pcl-cold-classoid (classoid-name obj)))
+     (setf (gethash obj *host->cold-ctype*)
+           (host-pcl-cold-classoid (classoid-name obj))))
     ((listp obj)
      (if (and (proper-list-p obj) (every #'sb-kernel:ctype-p obj))
          ;; Be sure to preserving shared substructure.
@@ -1541,9 +1519,8 @@ core and return a descriptor to it."
                          (,(dsd-index-cached 'built-in-classoid 'sb-kernel::predicate) .
                           ,(make-random-descriptor sb-vm:unbound-marker-widetag))
                          (,(dsd-index-cached 'classoid 'sb-kernel::subclasses) . nil)
-                         ;; Even though (gethash (classoid-name obj) *cold-layouts*) may exist,
-                         ;; we nonetheless must set LAYOUT to NIL or else warm build fails
-                         ;; in the twisty maze of class initializations.
+                         ;; which host-pcl-dump.lisp writes
+                         (,(dsd-index-cached 'classoid 'sb-kernel::pcl-class) . nil)
                          (,(dsd-index-cached 'classoid 'layout) . nil))))
                   (if (typep obj 'built-in-classoid)
                       slots-to-omit
@@ -1577,9 +1554,12 @@ core and return a descriptor to it."
              ((word sb-vm:signed-word)
               (write-wordindexed/raw result (+ sb-vm:instance-slots-offset index)
                                      (or (cdr override) (funcall reader obj)))))))
-       (cond ((classoid-p obj) ; Place classoid into its classoid-cell.
-              (let ((cell (cold-find-classoid-cell (classoid-name obj) :create t)))
-                (write-slots cell :classoid result)))
+       (cond ((classoid-p obj)
+              ;; Place classoid into its classoid-cell, if it is its name's
+              ;; (not, say, a classoid of host PCL's old layouts)
+              (when (eq (find-classoid (classoid-name obj) nil) obj)
+                (let ((cell (cold-find-classoid-cell (classoid-name obj) :create t)))
+                  (write-slots cell :classoid result))))
              ((ctype-p obj)
               ;; If OBJ belongs in a hash container, then deduce which
               (let* ((hashset (sb-kernel::ctype->hashset-sym obj))
@@ -1594,6 +1574,14 @@ core and return a descriptor to it."
                 (when preload ; Record it
                   (cold-push (cold-cons result preload) 'sb-kernel::*!initial-ctypes*)))))
        result))))
+
+(defun fill-primitive-object-layouts ()
+  (let ((vector (cold-symbol-value '**primitive-object-layouts**)))
+    (loop for name across (sb-kernel::primitive-object-layout-names)
+          for i from 0
+          do (let ((layout (gethash name *cold-layouts*)))
+               (when layout
+                 (cold-svset vector i (cold-layout-descriptor layout)))))))
 
 (defun initialize-layouts ()
   (flet ((chill-layout (name &rest inherits)
@@ -1621,7 +1609,17 @@ core and return a descriptor to it."
              (symbol   (chill-layout 'symbol t-layout)))
         (chill-layout 'null t-layout sequence list symbol))
       (chill-layout 'sb-lockless::list-node t-layout s-o-layout)
-      (chill-layout 'stream t-layout))))
+      (chill-layout 'stream t-layout)
+      ;; Code refers to classoid cells before the structure is defined.
+      (when core-file-name
+        (destructuring-bind (slots &key flags depthoid inherits)
+            (get 'sb-kernel::classoid-cell 'dd-proxy)
+          (declare (ignore slots))
+          (aver (equal inherits '(t structure-object)))
+          (make-cold-layout 'sb-kernel::classoid-cell depthoid flags
+                            (struct-size 'sb-kernel::classoid-cell)
+                            sb-kernel:+layout-all-tagged+
+                            (vector-in-core (list t-layout s-o-layout))))))))
 
 ;;;; interning symbols in the cold image
 
@@ -1777,11 +1775,14 @@ core and return a descriptor to it."
                    (error "host-constant-to-core: can't convert ~S"
                           value))))))))
 
-;; Look up the target's descriptor for #'FUN where FUN is a host or cold symbol.
-(defun cold-symbol-function (symbol &optional (errorp t))
-  (let* ((symbol (if (symbolp symbol) symbol (warm-symbol symbol)))
-         (f #+linkage-space (read-wordindexed (cold-intern symbol) sb-vm:symbol-fdefn-slot)
-            #-linkage-space (cold-fdefn-fun (ensure-cold-fdefn symbol))))
+;; Look up the target's descriptor for #'FUN where FUN is a host or cold
+;; function name: a symbol, or (SETF symbol) say
+(defun cold-symbol-function (name &optional (errorp t))
+  (let* ((symbol (if (symbolp name) name (warm-fun-name name)))
+         (f (if (symbolp symbol)
+                #+linkage-space (read-wordindexed (cold-intern symbol) sb-vm:symbol-fdefn-slot)
+                #-linkage-space (cold-fdefn-fun (ensure-cold-fdefn symbol))
+                (cold-fdefn-fun (ensure-cold-fdefn name))))) ; the core's (SETF x) say
     (cond ((and (not (cold-null f)) (/= (descriptor-bits f) 0)) f)
           (errorp (error "Expected a definition for ~S in cold load" symbol))
           (t nil))))
@@ -1810,7 +1811,8 @@ core and return a descriptor to it."
       (let* ((pkg-info
               (when core-file-name (cold-find-package-info (sb-xc:package-name package))))
              (handle (allocate-symbol sb-vm:symbol-size
-                      (cdr pkg-info) name :gspace gspace)))
+                      (cdr pkg-info) name :gspace gspace
+                      :package-name (sb-xc:package-name package))))
         (when pkg-info
           (aver (not (zerop (descriptor-fixnum (read-slot (cdr pkg-info) :id))))))
         (setf (get symbol 'cold-intern-info) handle)
@@ -1913,7 +1915,7 @@ core and return a descriptor to it."
         (write-wordindexed nil-val 1 nil-val)
         ;; Assign HASH if and only if NIL's hash is address-insensitive
         #-64-bit ; 64-bit depends on address
-        (write-wordindexed/raw des (+ 1 sb-vm:symbol-hash-slot) (symhash-bits "NIL" des))
+        (write-wordindexed/raw des (+ 1 sb-vm:symbol-hash-slot) (symhash-bits "NIL" "COMMON-LISP"))
         (write-wordindexed des (+ 1 sb-vm:symbol-info-slot) initial-info)
         (set-symbol-pkgid des +package-id-lisp+ 1)
         (write-wordindexed des (+ 1 sb-vm:symbol-name-slot) name)))
@@ -1984,11 +1986,14 @@ core and return a descriptor to it."
     (setq *t-descriptor* t-symbol)
     (cold-set t-symbol t-symbol))
 
-  ;; Establish the value of **PRIMITIVE-OBJECT-LAYOUTS**
-  #+x86-64
+  ;; Establish the value of **PRIMITIVE-OBJECT-LAYOUTS**, filled in once
+  ;; the layouts are made (FILL-PRIMITIVE-OBJECT-LAYOUTS)
   (cold-set '**primitive-object-layouts**
+            #+x86-64
             (make-random-descriptor
-             (logior sb-vm:static-space-start sb-vm:other-pointer-lowtag)))
+             (logior sb-vm:static-space-start sb-vm:other-pointer-lowtag))
+            #-x86-64
+            (vector-in-core (make-list 256)))
 
   ;; Dynamic-space code can't use "call rel32" to reach the assembly code
   ;; in a single instruction if too far away. The solution is to have a static-space
@@ -2023,12 +2028,12 @@ core and return a descriptor to it."
 ;;; Establish initial values for magic symbols.
 ;;;
 (defun finish-symbols ()
-  (cold-set 'sb-kernel::*!initial-layouts*
-            (vector-in-core
-             (mapcar (lambda (pair)
-                       (cold-cons (cold-intern (car pair))
-                                  (cold-layout-descriptor (cdr pair))))
-                     (sort-cold-layouts))))
+  ;; Every layout is its classoid's
+  (loop for (name . layout) in (sort-cold-layouts)
+        for classoid = (host-pcl-cold-classoid name)
+        unless (and classoid (descriptor= (read-slot classoid :layout)
+                                          (cold-layout-descriptor layout)))
+          do (error "The layout of ~S is not its classoid's" name))
   ;; MAKE-LAYOUT uses ATOMIC-INCF which returns the value in the cell prior to
   ;; increment, so we need to add 1 to get to the next value for it because
   ;; we always pre-increment *general-layout-uniqueid-counter* when reading it.
@@ -2236,7 +2241,9 @@ core and return a descriptor to it."
      (ash sb-vm:simple-fun-insts-offset sb-vm:word-shift)))
 
 (defun cold-fset (name function)
-  (aver (= (descriptor-widetag function) sb-vm:simple-fun-widetag))
+  ;; a simple-fun, or one of host PCL's generic functions and closures
+  ;; (src/cold/host-pcl-dump.lisp), which the closure trampoline calls
+  (aver (= (descriptor-lowtag function) sb-vm:fun-pointer-lowtag))
   #-linkage-space
   (let ((fdefn (ensure-cold-fdefn
                 ;; (SETF f) was descriptorized when dumped, symbols were not.
@@ -2249,11 +2256,14 @@ core and return a descriptor to it."
     (write-wordindexed fdefn sb-vm:fdefn-fun-slot function)
     (write-wordindexed/raw
      fdefn sb-vm:fdefn-raw-addr-slot
-     (or #+(or sparc arm riscv loongarch64) ; raw addr is the function descriptor
-         (descriptor-bits function)
-         ;; For all others raw addr is the starting address
-         (+ (descriptor-base-address function)
-            (ash sb-vm:simple-fun-insts-offset sb-vm:word-shift))))
+     (cond ((/= (descriptor-widetag function) sb-vm:simple-fun-widetag)
+            (lookup-assembler-reference 'sb-vm::closure-tramp))
+           (t
+            (or #+(or sparc arm riscv loongarch64) ; raw addr is the function descriptor
+                (descriptor-bits function)
+                ;; For all others raw addr is the starting address
+                (+ (descriptor-base-address function)
+                   (ash sb-vm:simple-fun-insts-offset sb-vm:word-shift))))))
     fdefn)
   #+linkage-space
   (let ((fname (if (symbolp name) (cold-intern name) (ensure-cold-fdefn name))))
@@ -2270,7 +2280,9 @@ core and return a descriptor to it."
     (let ((type-classoid-cell-info
             (sb-c::meta-info-number (sb-c::meta-info :type :classoid-cell)))
           (type-kind-info
-            (sb-c::meta-info-number (sb-c::meta-info :type :kind))))
+            (sb-c::meta-info-number (sb-c::meta-info :type :kind)))
+          (type-builtin-info
+            (sb-c::meta-info-number (sb-c::meta-info :type :builtin))))
       ;; Iteration order is immaterial. The symbols will get sorted later.
       (maphash (lambda (symbol cold-classoid-cell)
                  (let ((packed-info
@@ -2281,12 +2293,24 @@ core and return a descriptor to it."
                    ;; an instance classoid won't be returned from %PARSE-TYPE
                    ;; unless the :KIND is set, but we can't set the kind
                    ;; to :INSTANCE unless the classoid is present in the cell.
-                   (when (and (eq (info :type :kind symbol) :instance)
+                   (when (and (or (eq (info :type :kind symbol) :instance)
+                                  (member symbol *cold-condition-names*))
                               (not (cold-null (read-slot cold-classoid-cell :classoid))))
                      (setf packed-info
                            (packed-info-insert
                             packed-info sb-impl::+no-auxiliary-key+
                             type-kind-info (cold-intern :instance))))
+                   (when (typep (find-classoid symbol nil) 'built-in-classoid)
+                     (let* ((classoid (read-slot cold-classoid-cell :classoid))
+                            (translation (read-slot classoid :translation)))
+                       (setf packed-info
+                             (packed-info-insert
+                              (packed-info-insert
+                               packed-info sb-impl::+no-auxiliary-key+
+                               type-kind-info (cold-intern :primitive))
+                              sb-impl::+no-auxiliary-key+
+                              type-builtin-info
+                              (if (cold-null translation) classoid translation)))))
                    (setf (gethash symbol hashtable) packed-info)))
                *classoid-cells*)))
   hashtable)
@@ -2690,21 +2714,36 @@ Legal values for OFFSET are -4, -8, -12, ..."
 (defvar *load-time-value-counter*)
 
 (define-cold-fop (fop-funcall (n))
-  (if (= n 0)
-      (let ((counter *load-time-value-counter*))
-        (push (cold-list (cold-intern :load-time-value)
-                         (pop-stack)
-                         (number-to-core counter)) *!cold-toplevels*)
-        (setf *load-time-value-counter* (1+ counter))
-        (make-ltv-patch counter))
-      (let ((des (pop-stack)))
-        (unless (and (= n 1)
-                     (eq (pop-stack) 'values-specifier-type))
-          (error "Can't FOP-FUNCALL random stuff in cold load."))
-        (let ((spec (if (descriptor-p des) (host-object-from-core des) des)))
-          (ctype-to-core (if (eq spec '*)
-                             *wild-type*
-                             (values-specifier-type spec)))))))
+  (flet ((load-time-value-patch (value) ; a function, or a global variable
+           (let ((counter *load-time-value-counter*))
+             (push (cold-list (cold-intern :load-time-value)
+                              value
+                              (number-to-core counter))
+                   *!cold-toplevels*)
+             (setf *load-time-value-counter* (1+ counter))
+             (make-ltv-patch counter))))
+    (if (= n 0)
+        (load-time-value-patch (pop-stack))
+        (let* ((args (nreverse (loop repeat n collect (pop-stack))))
+               (function (pop-stack))
+               (des (car args))
+               (arg (if (descriptor-p des) (host-object-from-core des) des)))
+          (unless (or (= n 1) (eq function 'host-pcl-op))
+            (error "Can't FOP-FUNCALL random stuff in cold load."))
+          (ecase function
+            (host-pcl-op (host-pcl-op arg (cdr args)))
+            (values-specifier-type
+             (ctype-to-core (if (eq arg '*)
+                                *wild-type*
+                                (values-specifier-type arg))))
+            (find-classoid-cell
+             (cold-find-classoid-cell arg :create t))
+            (symbol-global-value
+             ;; Cold init reads it if genesis hasn't set it.
+             (let ((value (read-wordindexed (cold-intern arg) sb-vm:symbol-value-slot)))
+               (if (= (descriptor-bits value) sb-vm:unbound-marker-widetag)
+                   (load-time-value-patch (cold-intern arg))
+                   value))))))))
 
 (defun finalize-load-time-value-noise ()
   (cold-set '*!load-time-values*
@@ -2715,7 +2754,10 @@ Legal values for OFFSET are -4, -8, -12, ..."
 (define-cold-fop (fop-funcall-for-effect (n))
   (if (= n 0)
       (push (pop-stack) *!cold-toplevels*)
-      (error "Can't FOP-FUNCALL-FOR-EFFECT random stuff in cold load")))
+      (let ((args (nreverse (loop repeat n collect (pop-stack)))))
+        (unless (eq (pop-stack) 'host-pcl-op)
+          (error "Can't FOP-FUNCALL-FOR-EFFECT random stuff in cold load"))
+        (host-pcl-op (car args) (cdr args)))))
 
 (define-cold-fop (fop-named-constant-set (index))
   (push (cold-list (cold-intern :named-constant)
@@ -2758,61 +2800,160 @@ Legal values for OFFSET are -4, -8, -12, ..."
         (name (pop-stack)))
     (cold-fset name fn)))
 
-(define-cold-fop (fop-mset)
-  (let ((fn (pop-stack))
-        (specializers (pop-stack))
-        (qualifiers (pop-stack))
-        (name (pop-stack)))
-    ;; Methods that are qualified or are specialized on more than
-    ;; one argument do not work on start-up, since our start-up
-    ;; implementation of method dispatch is single dispatch only.
-    (cond ((and (null qualifiers)
-                (= (do ((n 0) (list specializers (cold-cdr list)))
-                       ((cold-null list) n)
-                     (unless (descriptor= (cold-car list) *t-descriptor*) (incf n)))
-                   1))
-           (push (list (cold-car specializers) fn)
-                 (cdr (or (assoc name *cold-methods*)
-                          (car (push (list name) *cold-methods*))))))
-          (t
-           ;; I think it's a bit suspicious that genesis can just ignore some stuff
-           ;; that was compiled into the cold core.
-           #+nil
-           (format t "~&Skipping fop-mset ~S ~:S ~S~%"
-                   (host-object-from-core name)
-                   (host-object-from-core qualifiers)
-                   (host-object-from-core specializers))))))
+;;; The operations of host PCL's writer (src/cold/host-pcl-dump.lisp)
 
-;;; Order all initial methods so that the first one whose guard
-;;; returns T is the most specific method. LAYOUT-DEPTHOID is a valid
-;;; sort key for this because we don't have multiple inheritance in
-;;; the system object type lattice.
-(defun sort-initial-methods ()
-  (cold-set
-   'sb-pcl::*!initial-methods*
-   (list-to-core
-    (loop for (gf-name . methods) in *cold-methods*
-          collect
-          (cold-cons
-           (cold-intern gf-name)
-           (vector-in-core
-            (loop for (class fun)
-                    ;; Methods must be sorted because we invoke
-                    ;; only the first applicable one.
-                    in (stable-sort methods #'> ; highest depthoid first
-                                    :key (lambda (method)
-                                           (class-depthoid (warm-symbol (car method)))))
-                  collect
-                  (vector-in-core
-                   (let ((class-symbol (warm-symbol class)))
-                     (list (cold-intern
-                            (predicate-for-specializer class-symbol))
-                           (acond ((gethash class-symbol *cold-layouts*)
-                                   (cold-layout-descriptor it))
-                                  (t
-                                   (aver (predicate-for-specializer class-symbol))
-                                   class))
-                           fun))))))))))
+;;; The functions that its objects name, a method's (FAST-METHOD name
+;;; qualifier* specializers) and a TEMPLATE-LAMBDA's (TEMPLATE ...), by name,
+;;; and the names of the variables in their closures' slots: it makes
+;;; closures of the templates'.
+(defvar *cold-pcl-functions* (make-hash-table :test 'equal))
+(defvar *cold-method-cells* (make-hash-table :test 'equal)) ; by functions' names
+
+(defun host-pcl-cold-classoid (name) ; the target's classoid, if genesis made it
+  (let ((cell (gethash name *classoid-cells*)))
+    (when cell
+      (let ((classoid (read-slot cell :classoid)))
+        (unless (cold-null classoid) classoid)))))
+
+;;; A funcallable instance of N-INFO info slots, its function and layout
+;;; to be written, and its 32-bit HASH if that is in its instructions
+(defun allocate-host-pcl-fin (n-info hash)
+  (declare (ignorable hash))
+  (let* ((n-words (+ sb-vm:funcallable-instance-info-offset n-info))
+         (fin (allocate-cold-descriptor *dynamic* (ash n-words sb-vm:word-shift)
+                                        sb-vm:fun-pointer-lowtag
+                                        #+executable-funinstances :code)))
+    (write-header-word fin (sb-vm::compute-object-header
+                            n-words sb-vm:funcallable-instance-widetag))
+    #-executable-funinstances
+    (write-wordindexed/raw fin sb-vm:funcallable-instance-trampoline-slot
+                           (lookup-assembler-reference 'sb-vm::funcallable-instance-tramp))
+    ;; Its trampoline is its own instructions, as WRITE-FUNINSTANCE-PROLOGUE
+    ;; writes them (COMPACT-FSC-INSTANCE-HASH).
+    #+executable-funinstances
+    (progn
+      (write-wordindexed/raw fin sb-vm:funcallable-instance-trampoline-slot
+                             (+ (descriptor-base-address fin) (ash 2 sb-vm:word-shift)))
+      (write-wordindexed/raw fin 2 sb-vm::funinstance-prologue-word0)
+      (write-wordindexed/raw fin 3 (logior sb-vm::funinstance-prologue-word1 (ash hash 32))))
+    fin))
+
+(defun host-pcl-op (op args)
+  ;; The cold loader leaves some constants the host's.
+  (setq args (mapcar (lambda (x) (if (descriptor-p x) x (host-constant-to-core x))) args))
+  (flet ((data (x) (host-object-from-core x)))
+    (ecase op
+      ;; a function, as it is loaded
+      (:function
+       (destructuring-bind (name vars fun) args
+         (setf (gethash (data name) *cold-pcl-functions*) (cons fun (data vars)))))
+      ;; a closure of one, over the values of the template's variables, each
+      ;; after its variable's name; if it closes over nothing, the function
+      (:closure
+       (destructuring-bind (template name &rest values) args
+         (destructuring-bind (fun . vars)
+             (or (gethash (data template) *cold-pcl-functions*)
+                 (error "host PCL: no function for ~S" (data template)))
+           (if (null vars)
+               fun
+               ;; A name goes in the padding word after the values, which an
+               ;; even number of them doesn't have: as
+               ;; SET-CLOSURE-EXTRA-VALUES, add a value slot.
+               (let* ((values (loop for (var value) on values by #'cddr
+                                    collect (cons (data var) value)))
+                      (namedp (not (cold-null name)))
+                      (n-values (length vars))
+                      (n-words (+ sb-vm:closure-info-offset n-values
+                                  (if (and namedp (evenp n-values)) 1 0)))
+                      (closure (allocate-object *dynamic* (+ n-words (if namedp 1 0))
+                                                sb-vm:fun-pointer-lowtag)))
+                 (write-header-word
+                  closure
+                  (logior (sb-vm::compute-object-header n-words sb-vm:closure-widetag)
+                          (if namedp #x800000 0))) ; CLOSURE-EXTRA-DATA-INDICATOR
+                 (write-wordindexed/raw closure sb-vm:closure-fun-slot
+                                        (cold-fun-entry-addr fun))
+                 (loop for var in vars for i from sb-vm:closure-info-offset
+                       do (write-wordindexed
+                           closure i
+                           (cdr (or (assoc var values :test #'string=)
+                                    (error "host PCL: ~S closes over ~A, not given to it"
+                                           (data template) var)))))
+                 (when namedp
+                   (write-wordindexed closure n-words name))
+                 closure)))))
+      (:mutex (write-slots (allocate-struct-of-type 'sb-thread:mutex) :name (first args)))
+      ;; a funcallable instance or structure
+      (:funcallable (allocate-host-pcl-fin (data (first args)) (data (second args))))
+      (:funcallable-fill
+       (destructuring-bind (fin function layout &rest info) args
+         (write-wordindexed fin sb-vm::funcallable-instance-function-slot function)
+         #+compact-instance-header (set-instance-layout fin layout) ; (in the header)
+         #-compact-instance-header
+         (write-wordindexed fin sb-vm::funcallable-instance-layout-slot layout)
+         (loop for value in info
+               for index from sb-vm:funcallable-instance-info-offset
+               do (write-wordindexed fin index value))))
+      ;; one of PCL's classes (a wrapper), without a layout ID
+      (:layout
+       (destructuring-bind (name depthoid flags length bitmap current-p &rest inherits) args
+         (let ((name (data name)))
+           (make-cold-layout name (data depthoid) (data flags) (data length) (data bitmap)
+                             (vector-in-core inherits)
+                             nil
+                             ;; class-init.lisp made the current one
+                             (and (not (cold-null current-p))
+                                  (gethash name *cold-layouts*))))))
+      ;; (a DEFSTRUCT's layout has its DD as INFO already)
+      (:layout-fill
+       (destructuring-bind (layout classoid slot-table info) args
+         (write-slots layout :classoid classoid)
+         (unless (cold-null slot-table)
+           (write-slots layout :slot-table slot-table))
+         (unless (cold-null info)
+           (write-slots layout :%info info))))
+      ;; one of a target-only file's classes, as it is defined
+      ;; (SB-PCL::NOTE-CLASS-FOR-GENESIS): the cross-compiler's type of its
+      ;; name from here on, as host PCL had it, of which cold load makes
+      ;; the constants that mention it (VALUES-SPECIFIER-TYPE in FOP-FUNCALL)
+      (:declare-classoid
+       (let ((name (host-object-from-core (first args))))
+         (unless (sb-kernel:find-classoid name nil)
+           (setf (sb-kernel:classoid-cell-classoid (sb-kernel:find-classoid-cell name :create t))
+                 (sb-kernel:make-standard-classoid :name name)
+                 (sb-int:info :type :kind name) :instance))))
+      ;; one of PCL's, or of the cross-compiler's (a structure's, a
+      ;; condition's, a built-in class's), which CTYPE-TO-CORE files in its
+      ;; cell: the one there already, if genesis made it (of the cold load's
+      ;; types, the cross-compiler's classoid of its name)
+      (:classoid
+       (destructuring-bind (name type namep) args
+         (let ((name (host-object-from-core name)))
+           (when (and (not (cold-null namep))
+                      (eq (host-object-from-core type) 'sb-kernel::condition-classoid))
+             (pushnew name *cold-condition-names*))
+           (or (and (not (cold-null namep)) (host-pcl-cold-classoid name))
+               (let ((result (allocate-struct-of-type (host-object-from-core type))))
+                 (dolist (dsd (coerce (type-dd-slots-or-lose (host-object-from-core type)) 'list))
+                   (when (eq (dsd-raw-type dsd) t)
+                     (write-wordindexed result (+ sb-vm:instance-slots-offset (dsd-index dsd))
+                                        *nil-descriptor*)))
+                 (unless (cold-null namep)
+                   (write-slots (cold-find-classoid-cell name :create t) :classoid result))
+                 result)))))
+      (:classoid-cell-class
+       (destructuring-bind (name class) args
+         (write-slots (cold-find-classoid-cell (host-object-from-core name) :create t) :pcl-class class)))
+      ;; where a method's function, of this name, finds the method
+      (:method-cell
+       (ensure-gethash (data (first args)) *cold-method-cells*
+                       (cold-cons *nil-descriptor* *nil-descriptor*)))
+      (:method-cell-fill
+       (destructuring-bind (name method) args
+         (write-wordindexed (host-pcl-op :method-cell (list name))
+                            sb-vm:cons-car-slot method)))
+      (:cold-set (cold-set (host-object-from-core (first args)) (second args))))))
+
 
 (define-cold-fop (fop-fdefn)
   (let ((name (pop-stack)))
@@ -4183,7 +4324,7 @@ INDEX   LINK-ADDR       FNAME    FUNCTION  NAME
           ;; at this word because math is hard. Just zero the slot.
           (aref nil-slots 7) 0) ; available for use
     (setf (aref t-slots 0) (logior (ash +package-id-lisp+ 8) sb-vm:symbol-widetag)
-          (aref t-slots sb-vm:symbol-hash-slot) (symhash-bits "T" t-des)
+          (aref t-slots sb-vm:symbol-hash-slot) (symhash-bits "T" "COMMON-LISP")
           (aref t-slots sb-vm:symbol-value-slot) (descriptor-bits t-des)
           (aref t-slots sb-vm:symbol-fdefn-slot) 0
           (aref t-slots sb-vm:symbol-info-slot) (descriptor-bits *t-symbol-info*)
@@ -4381,9 +4522,6 @@ INDEX   LINK-ADDR       FNAME    FUNCTION  NAME
            (*cold-layouts* (make-hash-table :test 'eq)) ; symbol -> cold-layout
            (*cold-layout-by-addr* (make-hash-table :test 'eql)) ; addr -> cold-layout
            (*tls-index-to-symbol* nil)
-           ;; '*COLD-METHODS* is never seen in the target, so does not need
-           ;; to adhere to the #\! convention for automatic uninterning.
-           (*cold-methods* nil)
            (*!cold-toplevels* nil)
            *asm-routine-alist*
            *assembler-routines*
@@ -4443,10 +4581,11 @@ INDEX   LINK-ADDR       FNAME    FUNCTION  NAME
         (cold-load file-name verbose (find file-name foptrace-file-names :test 'equal)))
 
       (sb-cold::check-no-new-cl-symbols)
+      (fill-primitive-object-layouts)
 
       (when (and verbose core-file-name)
-        (format t "~&; SB-Loader: (~D~@{+~D~}) methods/other~%"
-                (reduce #'+ *cold-methods* :key (lambda (x) (length (cdr x))))
+        (format t "~&; SB-Loader: (~D~@{+~D~}) PCL functions/other~%"
+                (hash-table-count *cold-pcl-functions*)
                 (length *!cold-toplevels*)))
 
       (cold-set '*!cold-toplevels* (list-to-core (nreverse *!cold-toplevels*)))
@@ -4454,7 +4593,6 @@ INDEX   LINK-ADDR       FNAME    FUNCTION  NAME
 
       ;; Tidy up loose ends left by cold loading. ("Postpare from cold load?")
       (when core-file-name
-        (sort-initial-methods)
         (resolve-deferred-known-funs)
         (setq foreign-symbols (foreign-symbols-to-core))
         (finish-symbols)

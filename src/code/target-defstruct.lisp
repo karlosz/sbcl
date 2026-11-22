@@ -287,10 +287,6 @@
 
 ;;;; target-only parts of the DEFSTRUCT top level code
 
-;;; A list of hooks designating functions of one argument, the
-;;; classoid, to be called when a defstruct is evaluated.
-(define-load-time-global *defstruct-hooks* nil)
-
 ;;; the part of %DEFSTRUCT which makes sense only on the target SBCL
 ;;;
 (defmacro set-layout-equalp-impl (layout newval)
@@ -298,22 +294,6 @@
 
 (defun assign-equalp-impl (type-name function)
   (set-layout-equalp-impl (find-layout type-name) function))
-
-;;; This variable is just a somewhat hokey way to pass additional
-;;; arguments to the defstruct hook (which renders the structure definition
-;;; into a CLOS class) without having to figure out some means of stashing
-;;; functions in the DD or DD for the structure.
-(defvar *struct-access-fragments* nil)
-(define-load-time-global *struct-access-fragments-delayed* nil)
-
-(defun !bootstrap-defstruct-hook (classoid)
-  ;; I hate this, but do whatever it takes...
-  ;; A better approach might be to write the correct data
-  ;; into the LAYOUT-SLOT-TABLE now.
-  ;; (I think that's where the code fragments end up)
-  (unless (member (classoid-name classoid) '(pathname condition)) ; KLUDGE
-    (push (cons (classoid-name classoid) *struct-access-fragments*)
-          *struct-access-fragments-delayed*)))
 
 (defun %target-defstruct (dd equalp &rest accessors)
   (declare (type defstruct-description dd))
@@ -352,19 +332,12 @@
                     (lambda (a b)
                       (sb-impl::instance-equalp* comparators a b)))))))
 
-    (let ((*struct-access-fragments* accessors))
-      (dolist (fun *defstruct-hooks*)
-        (funcall fun classoid))))
+    ;; Genesis wrote the CLOS classes of those that cold init defines.
+    (when *type-system-initialized*
+      (sb-pcl::ensure-defstruct-class classoid accessors)))
 
   (dd-name dd))
-(defun !target-defstruct-altmetaclass (dd &rest accessors)
-  (declare (type defstruct-description dd))
-  (let ((classoid (find-classoid (dd-name dd)))
-        (*struct-access-fragments* accessors))
-    (dolist (fun *defstruct-hooks*)
-      (funcall fun classoid)))
-  t)
-
+
 ;;; Copy any old kind of structure.
 
 ;; The finicky backends disallow loading and storing raw words

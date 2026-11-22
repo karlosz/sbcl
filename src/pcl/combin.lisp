@@ -27,10 +27,7 @@
   (let ((fn (cadr (assoc method method-alist))))
     (if fn
         (values fn nil nil nil)
-        (multiple-value-bind (mf fmf)
-            (if (listp method)
-                (early-method-function method)
-                (values nil (safe-method-fast-function method)))
+        (multiple-value-bind (mf fmf) (values nil (safe-method-fast-function method))
           (let* ((pv-table (and fmf (method-plist-value method :pv-table))))
             (if (and fmf (or (null pv-table) wrappers))
                 (let* ((pv-wrappers (when pv-table
@@ -73,15 +70,10 @@
       (let* ((cm-args (cdr form))
              (method (car cm-args)))
         (when method
-          (if (if (listp method)
-                  (eq (car method) :early-method)
-                  (method-p method))
+          (if (method-p method)
               (if method-alist-p
                   t
-                  (multiple-value-bind (mf fmf)
-                      (if (listp method)
-                          (early-method-function method)
-                          (values nil (safe-method-fast-function method)))
+                  (multiple-value-bind (mf fmf) (values nil (safe-method-fast-function method))
                     (declare (ignore mf))
                     (let* ((pv-table (and fmf (method-plist-value method :pv-table))))
                       (if (and fmf (or (null pv-table) wrappers-p))
@@ -106,8 +98,7 @@
   ;; or aren't to prevent the leaky next methods bug.
   (let* ((cm-args (cdr form))
          (fmf-p (and (null no-fmf-p)
-                     (or (not (eq **boot-state** 'complete))
-                         (gf-fast-method-function-p generic-function))
+                     (gf-fast-method-function-p generic-function)
                      (null (cddr cm-args))))
          (method (car cm-args))
          (cm-args1 (cdr cm-args)))
@@ -154,8 +145,6 @@
 
 (defun make-emf-from-method
     (gf method cm-args fmf-p &optional method-alist wrappers)
-  ;; Avoid style-warning about compiler-macro being unavailable.
-  (declare (notinline make-instance))
   (multiple-value-bind (mf real-mf-p fmf pv)
       (get-method-function method method-alist wrappers)
     (if fmf
@@ -176,9 +165,7 @@
                :arg-info arg-info :value value)))
         (if real-mf-p
             (flet ((frob-cm-arg (arg)
-                     (if (if (listp arg)
-                             (eq (car arg) :early-method)
-                             (method-p arg))
+                     (if (method-p arg)
                          arg
                          (if (and (consp arg) (eq (car arg) 'make-method))
                              (let ((emf (make-effective-method-function
@@ -227,9 +214,7 @@
 (defun make-effective-method-function-simple1
     (gf method cm-args fmf-p &optional method-alist wrappers)
   (when method
-    (if (if (listp method)
-            (eq (car method) :early-method)
-            (method-p method))
+    (if (method-p method)
         (make-emf-from-method gf method cm-args fmf-p method-alist wrappers)
         (if (and (consp method) (eq (car method) 'make-method))
             (make-effective-method-function gf
@@ -267,11 +252,9 @@
       (get-generic-fun-info gf)
     (let ((ll (make-fast-method-call-lambda-list nreq applyp))
           (mc-args-p
-           (when (eq **boot-state** 'complete)
-             ;; Otherwise the METHOD-COMBINATION slot is not bound.
-             (let ((combin (generic-function-method-combination gf)))
-               (and (long-method-combination-p combin)
-                    (long-method-combination-args-lambda-list combin)))))
+           (let ((combin (generic-function-method-combination gf)))
+             (and (long-method-combination-p combin)
+                  (long-method-combination-args-lambda-list combin))))
           ;; FIXME: this name in the lambda almost completely defeats
           ;; the fngen cache when compiling method combinations
           ;; since no two expressions will be EQUAL. Perhaps we should
@@ -377,9 +360,7 @@
     (declare (ignore nkeys arg-info))
     (let* ((*rebound-effective-method-gensyms*
             *global-effective-method-gensyms*)
-           (name (if (early-gf-p generic-function)
-                     (!early-gf-name generic-function)
-                     (generic-function-name generic-function)))
+           (name (generic-function-name generic-function))
            (arg-info (cons nreq applyp))
            (effective-method-lambda (expand-effective-method-function
                                      generic-function effective-method)))
@@ -436,9 +417,7 @@
              (return-from standard-compute-effective-method
                `(invalid-qualifiers ',generic-function ',combin ',method))))
       (dolist (m applicable-methods)
-        (let ((qualifiers (if (listp m)
-                              (early-method-qualifiers m)
-                              (safe-method-qualifiers m))))
+        (let ((qualifiers (safe-method-qualifiers m)))
           (cond
             ((null qualifiers) (primary m))
             ((cdr qualifiers) (invalid m))
@@ -564,15 +543,13 @@
       (multiple-value-bind (nopt allowp keys)
           (analyze (gf-lambda-list gf))
         (dolist (method methods)
-          (let ((ll (if (consp method)
-                        (early-method-lambda-list method)
-                        (method-lambda-list method))))
+          (let ((ll (method-lambda-list method)))
             (multiple-value-bind (n allowp method-keys)
                 (analyze ll)
               (declare (ignore n))
               (when allowp
                 (return-from compute-applicable-keywords (values t nopt)))
-              (setq keys (union method-keys keys)))))
+              (setq keys (sb-impl::ordered-union method-keys keys)))))
         (aver any-keyp)
         (values (if allowp t keys) nopt)))))
 
@@ -620,6 +597,7 @@
 ;;;; reason. This code must conform to the code in the file
 ;;;; defcombin.lisp, look there for more details.
 
+#+sb-xc-host ; host PCL's early version: the target's is the generic function
 (defun compute-effective-method (generic-function combin applicable-methods)
   (standard-compute-effective-method generic-function
                                      combin

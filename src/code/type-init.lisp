@@ -35,17 +35,14 @@
 ;; whosed -CTYPE is a supertype of <x>. But the SAETP-CTYPEs aren't filled in!
 ;; The solution I favor is to process CHARACTER and FIXNUM in *builtin-classoids*,
 ;; then assign all SAETP-CTYPES, then do the rest of *builtin-classoids*.
+;; In cold-init, genesis has written all of the translations.
+#+sb-xc-host
 (dolist (spec '(character fixnum))
   (let* ((bic-entry (assoc spec *builtin-classoids*))
          (translation (getf (cdr bic-entry) :translation))
          (classoid (find-classoid spec)))
     (aver classoid)
-    ;; In cold-init, the TRANSLATION is already in its internal representation
-    ;; as though SPECIFIER-TYPE were called. This is extremely convenient
-    ;; because parsing doesn't work. See the call to !MAKE-BUILT-IN-CLASSOID
-    ;; in class.lisp - it sets :TRANSLATION to :INITIALIZING only in the host.
-    (let ((ctype #+sb-xc-host (specifier-type translation)
-                 #-sb-xc-host translation))
+    (let ((ctype (specifier-type translation)))
       (aver (ctype-p ctype))
       (aver (not (unknown-type-p ctype)))
       (setf (built-in-classoid-translation classoid) ctype)

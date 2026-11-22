@@ -29,20 +29,7 @@
 
 ;;;; the PRINT-OBJECT generic function
 
-;;; Blow away the old non-generic function placeholder which was used
-;;; by the printer doing bootstrapping, and immediately replace it
-;;; with some new printing logic, so that the Lisp printer stays
-;;; crippled only for the shortest necessary time.
-(unless (sb-impl::!c-runtime-noinform-p)
-  (write-string "; Removing placeholder PRINT-OBJECT ...")
-  (force-output))
-(let ((*print-pretty* t)) ; use pretty printer dispatch table, not PRINT-OBJECT
-  (fmakunbound 'print-object)
-  (defgeneric print-object (object stream))
-  (!install-cross-compiled-methods 'print-object))
-(unless (sb-impl::!c-runtime-noinform-p)
-  (write-string " done
-"))
+(defgeneric print-object (object stream))
 
 ;;;; PRINT-OBJECT methods for objects from PCL classes
 ;;;;
@@ -147,14 +134,14 @@
         (write (slot-value self 'object) :stream stream))
       (print-unreadable-object (self stream :type t :identity t))))
 
-sb-c::
+(in-package "SB-C")
 (defmethod print-object ((self policy) stream)
   (if *print-readably*
       (call-next-method)
       (print-unreadable-object (self stream :type t)
         (write (policy-to-decl-spec self) :stream stream))))
 
-sb-kernel::(progn
+(in-package "SB-KERNEL")
 (defmethod print-object ((condition type-error) stream)
   (if (and *print-escape*
            (slot-boundp condition 'expected-type)
@@ -189,9 +176,5 @@ sb-kernel::(progn
              ((null rs))
           (print-reference r s)
           (unless (null (cdr rs))
-            (terpri s)))))))) ; end PROGN
-
-;;; Ordinary DEFMETHOD should be used from here on out.
-;;; This variable actually has some semantics to being unbound.
-;;; FIXME: see if we can eliminate the associated hack in 'methods.lisp'
-(makunbound '*!delayed-defmethod-args*)
+            (terpri s)))))))
+(in-package "SB-PCL")

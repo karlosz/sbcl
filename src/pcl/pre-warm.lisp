@@ -28,9 +28,27 @@
 
 (in-package "SB-PCL")
 
-(declaim (type (member nil early braid complete) **boot-state**))
-(define-load-time-global **boot-state** nil)
+;;; Whether PCL's classes and generic functions work: always in the target,
+;;; whose PCL genesis wrote; on the host, once they dispatch there
+;;; (MAKE-PCL-DEFINITIONS in src/cold/host-pcl-dispatch.lisp)
+#+sb-xc-host (defvar *host-pcl-ready* nil)
+(defmacro pcl-ready-p () #+sb-xc-host '*host-pcl-ready* #-sb-xc-host t)
+;;; The target's optimization qualities, in code PCL generates: none while
+;;; the host compiles PCL proper itself (before host PCL is ready), which
+;;; knows none of them
+(defmacro target-qualities (&rest qualities) `(and (pcl-ready-p) ',qualities))
 
+;;; The function of the method that a cross-compiled DEFMETHOD makes
+;;; (XC-DEFMETHOD-FORM)
+#+sb-xc-host (defvar *xc-method-function*)
+;;; Whether this is the cross-compiler, not host PCL or the target (even
+;;; with chill.lisp's *FEATURES*).  A function, not a macro, as the host's
+;;; stays so once the cross-compiler has compiled this file: macros can
+;;; call it, unlike #+SB-XC-HOST code in them, which is gone once the
+;;; cross-compiler has compiled theirs.
+(declaim (inline cross-compiling-p))
+(defun cross-compiling-p ()
+  #+sb-xc-host (member :sb-xc sb-xc:*features*))
 ;;; method function stuff.
 ;;;
 ;;; PCL historically included a so-called method-fast-function, which
@@ -75,10 +93,8 @@
   :dd-type funcallable-structure)
 )
 
-;;; Set up fake standard-classes.
-;;; This is enough to fool the compiler into optimizing TYPEP into
-;;; %INSTANCE-TYPEP.
-;;; I'll bet that at least half of these we don't need at all.
+;;; The predicates of some of PCL's classes, below
+(eval-when (:compile-toplevel :load-toplevel :execute)
 (defparameter *!early-class-predicates*
   '((specializer specializerp)
     (standard-specializer standard-specializer-p)
@@ -107,7 +123,7 @@
     (standard-generic-function standard-generic-function-p)
     (method-combination method-combination-p)
     (long-method-combination long-method-combination-p)
-    (short-method-combination short-method-combination-p)))
+    (short-method-combination short-method-combination-p))))
 
 #+sb-xc-host
 (progn
@@ -130,33 +146,6 @@
   (setf (classoid-layout classoid) layout
         (info :type :classoid-cell name) cell
         (info :type :kind name) :instance))
-
-;;; Create classoids that correspond with some CLOS classes
-(flet ((create-fake-classoid (name fun-p)
-         (let* ((classoid (make-standard-classoid :name name))
-                (cell (sb-kernel::make-classoid-cell name classoid))
-                (layout
-                  (make-layout (hash-layout-name name)
-                               classoid
-                               :depthoid -1
-                               :inherits (map 'vector #'find-layout
-                                              (cons t (if fun-p '(function))))
-                               :length 0 ; don't care
-                               :invalid nil)))
-           (setf (classoid-layout classoid) layout
-                 (info :type :classoid-cell name) cell
-                 (info :type :kind name) :instance))))
-  ;; Because we don't wire into %INSTANCE-TYPEP any assumptions about
-  ;; the superclass/subclass relationships, these can all trivially be faked.
-  (dolist (x *!early-class-predicates*)
-    (let ((name (car x)))
-      ;; GENERIC-FUNCTION and STANDARD-GENERIC-FUNCTION must contain
-      ;; FUNCTION in their layouts so that their type predicates
-      ;; optimize into FUNCALLABLE-INSTANCE-P (followed by a layout check),
-      ;; rather than testing both that and INSTANCEP.
-      (create-fake-classoid name
-                            (memq name '(standard-generic-function
-                                         generic-function))))))
 ) ; end PROGN
 
 ;;; BIG FAT WARNING: These predicates can't in general be called prior to the
@@ -167,14 +156,17 @@
 ;;; and CLASSP on a STRING, but you can't call CLASSP on anything that is either
 ;;; a FUNCALLABLE-INSTANCE or INSTANCE.
 ;;; With that caveat in mind, these are nifty things to have ASAP.
-#-sb-xc-host
+;;; (On the host, of the host's PCL's objects: src/code/cross-pcl.lisp.)
 (macrolet ((define-class-predicates ()
              `(progn
                 ,@(mapcar (lambda (x)
                            (destructuring-bind (class-name predicate) x
-                             `(defun ,predicate (x) (typep x ',class-name))))
+                             `(defun ,predicate (x)
+                                #+sb-xc-host (host-pcl-typep x ',class-name)
+                                #-sb-xc-host (typep x ',class-name))))
                          *!early-class-predicates*))))
   (define-class-predicates))
 
 (defun safe-code-p (&optional env)
+  #+sb-xc-host (when (sb-c::host-environment-p env) (return-from safe-code-p nil))
   (sb-c::policy (or env (sb-c::make-null-lexenv)) (eql safety 3)))

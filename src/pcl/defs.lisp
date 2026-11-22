@@ -23,21 +23,6 @@
 
 (in-package "SB-PCL")
 
-;;; (These are left over from the days when PCL was an add-on package
-;;; for a pre-CLOS Common Lisp. They shouldn't happen in a normal
-;;; build, of course, but they might happen if someone is experimenting
-;;; and debugging, and it's probably worth complaining if they do,
-;;; so we've left 'em in.)
-(when (eq **boot-state** 'complete)
-  (error "Trying to load (or compile) PCL in an environment in which it~%~
-          has already been loaded. This doesn't work, you will have to~%~
-          get a fresh lisp (reboot) and then load PCL."))
-(when **boot-state**
-  (cerror "Try loading (or compiling) PCL anyways."
-          "Trying to load (or compile) PCL in an environment in which it~%~
-           has already been partially loaded. This may not work, you may~%~
-           need to get a fresh lisp (reboot) and then load PCL."))
-
 ;;;; type specifier hackery
 
 ;;; internal to this file
@@ -59,8 +44,7 @@
            (when (symbolp specl)
              ;;maybe (or (find-class specl nil) (ensure-class specl)) instead?
              (setq specl (find-class specl)))
-           (or (not (eq **boot-state** 'complete))
-               (specializerp specl)))
+           (specializerp specl))
          (specializer-type specl))
         (t
          (error "~S is neither a type nor a specializer." specl))))
@@ -97,8 +81,7 @@
                (let ((type (specializer-type class)))
                  (ensure-list type))
                `(,type))))
-        ((or (not (eq **boot-state** 'complete))
-             (specializerp type))
+        ((specializerp type)
          (specializer-type type))
         (t
          (error "~S is not a type." type))))
@@ -127,8 +110,7 @@
 (defun *subtypep (type1 type2)
   (if (equal type1 type2)
       (values t t)
-      (if (eq **boot-state** 'early)
-          (values (eq type1 type2) t)
+      (progn
           (let ((*in-*subtypep* t))
             (setq type1 (*normalize-type type1))
             (setq type2 (*normalize-type type2))
@@ -148,7 +130,8 @@
 (defun make-class-symbol (class-name)
   (pcl-symbolicate "*THE-CLASS-" class-name "*"))
 
-(declaim (global *standard-method-combination* *or-method-combination*))
+(declaim (#-sb-xc-host global #+sb-xc-host special ; (the host has no GLOBAL)
+          *standard-method-combination* *or-method-combination*))
 
 (defun plist-value (object name)
   (getf (object-plist object) name))
@@ -201,7 +184,10 @@
                                          ',(mapcar #'classoid-name (direct-subs class))
                                          ',(map 'list #'layout-classoid-name
                                                 (reverse (layout-inherits (classoid-layout class))))
-                                         ,(getf (cdr kernel-bic-entry) :prototype-form))))
+                                         ;; target code (INT-SAP ...), not the host's
+                                         ,(let ((form (getf (cdr kernel-bic-entry) :prototype-form)))
+                                            #+sb-xc-host `',form
+                                            #-sb-xc-host form))))
                               (remove-if (lambda (kernel-bic-entry)
                                            (member (first kernel-bic-entry)
                                                    ;; remove special classes (T and our
@@ -213,6 +199,7 @@
                                          sb-kernel::*builtin-classoids*))))))
       (frob)))
 (/noshow "done setting up SB-PCL::*BUILT-IN-CLASSES*")
+(push '("SB-PCL" *built-in-classes*) *!removable-symbols*)
 
 ;;;; the classes that define the kernel of the metabraid
 
@@ -351,6 +338,7 @@
 (defclass method-combination (metaobject)
   ((%documentation :initform nil :initarg :documentation)))
 
+#-sb-xc-host ; (the host's is src/cold/host-pcl.lisp's)
 (defun make-gf-hashset ()
   (make-hashset 64 #'eq #'fsc-instance-hash
                    :weakness t
@@ -563,12 +551,10 @@
 ;; nothing needs it, even if OBJECT persists. You might think that calling
 ;; gethash on a live key should get the identical specializer, but since
 ;; nothing referenced the old specializer, consing a new one is fine.
-(define-load-time-global *eql-specializer-table*
+(define-cold-init-global *eql-specializer-table*
   (sb-impl::make-system-hash-table :test 'eql :weakness :value :synchronized nil))
 
 (defun intern-eql-specializer (object)
-  ;; Avoid style-warning about compiler-macro being unavailable.
-  (declare (notinline make-instance))
   (with-system-mutex ((hash-table-lock *eql-specializer-table*))
     (ensure-gethash object *eql-specializer-table*
                     (make-instance 'eql-specializer :object object))))

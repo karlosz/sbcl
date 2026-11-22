@@ -27,7 +27,7 @@
 ;;; in the long syntax. But it clearly does not, because if you write
 ;;; (&WHOLE v) then you get (LAMBDA (&WHOLE V ...) ...) which is illegal
 ;;;
-(defmacro define-method-combination (&whole form name . args)
+(sb-xc:defmacro define-method-combination (&whole form name . args)
   (declare (ignore args))
   (check-designator name 'define-method-combination)
   `(progn
@@ -52,7 +52,7 @@
   (constructor (error "missing arg") :type function)
   (cache nil :type list)
   (source-location nil :type (or null sb-c:definition-source-location)))
-(defglobal **method-combinations** (make-hash-table :test 'eql))
+(define-cold-init-global **method-combinations** (make-hash-table :test 'eql))
 
 (defmethod find-method-combination ((generic-function generic-function)
                                     name options)
@@ -63,12 +63,16 @@
                       (method-combination-info-cache info)))))))
 
 ;;;; standard method combination
+;;; (a function, so its template is the target's)
+(defun standard-method-combination-constructor ()
+  (template-lambda (standard-method-combination-constructor) () (options)
+    (when options
+      (method-combination-error "STANDARD method combination accepts no options."))
+    *standard-method-combination*))
+#+sb-xc-host ; (genesis writes the table)
 (setf (gethash 'standard **method-combinations**)
       (make-method-combination-info
-       :constructor (lambda (options)
-                      (when options
-                        (method-combination-error "STANDARD method combination accepts no options."))
-                      *standard-method-combination*)
+       :constructor (standard-method-combination-constructor)
        :cache (list (cons nil *standard-method-combination*))))
 
 (defmethod compute-primary-methods ((gf generic-function)
@@ -120,7 +124,8 @@
   (let ((info (make-method-combination-info
                :lambda-list '(&optional (order :most-specific-first))
                :source-location source-location
-               :constructor (lambda (options)
+               :constructor (template-lambda (short-method-combination-constructor)
+                                (type-name operator ioa source-location doc) (options)
                               (short-combine-methods type-name options operator ioa source-location doc))))
         (old-info (gethash type-name **method-combinations**)))
     (flet ((frobber (mc)
@@ -209,7 +214,7 @@
       `(load-long-defcombin ',type-name ',documentation #',function
                             ',lambda-list ',args-option (sb-c:source-location)))))
 
-(define-load-time-global *long-method-combination-functions* (make-hash-table :test 'eq))
+(define-cold-init-global *long-method-combination-functions* (make-hash-table :test 'eq))
 
 (defun load-long-defcombin (type-name doc function lambda-list args-lambda-list source-location)
   (let ((info (make-method-combination-info
@@ -548,6 +553,9 @@
 ;;; The built-in method combination types as taken from page 1-31 of
 ;;; 88-002R. Note that the STANDARD method combination type is defined
 ;;; by hand in the file combin.lisp.
+;;; Host PCL makes them, and genesis writes them.
+#+sb-xc-host
+(progn
 (define-method-combination +      :identity-with-one-argument t)
 (define-method-combination and    :identity-with-one-argument t)
 (define-method-combination append :identity-with-one-argument nil)
@@ -558,11 +566,11 @@
 (define-method-combination progn  :identity-with-one-argument t)
 
 ;;; we made OR (:MOST-SPECIFIC-FIRST) earlier in the build; hook it in
-(define-method-combination or     :identity-with-one-argument t)
+(define-method-combination or     :identity-with-one-argument t))
+#+sb-xc-host ; (once host PCL has made it: fixup.lisp)
+(defun !hook-in-or-method-combination ()
 (let ((info (gethash 'or **method-combinations**)))
   (aver info)
   (aver (null (method-combination-info-cache info)))
   (setf (method-combination-info-cache info)
-        (list (cons '(:most-specific-first) *or-method-combination*))))
-(add-to-weak-hashset #'make-specializer-form-using-class
-                     (method-combination-%generic-functions *or-method-combination*))
+        (list (cons '(:most-specific-first) *or-method-combination*)))))

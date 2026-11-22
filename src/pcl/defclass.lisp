@@ -84,6 +84,40 @@
    (lambda ()
      (%%compiler-defclass name readers writers slots))))
 
+;;; What DEFINE-CONDITION expands into, of its initfunctions' FORMs, its
+;;; COMPILE-TIME forms, its DEFINITION and its REPORT function, if any.
+;;; They are functions, as the host's are for cross-compiling only: there
+;;; the condition is host PCL's, with functions that genesis can write, and
+;;; its report function is all there is to compile.
+(defun condition-initfunction (form)
+  #-sb-xc-host `#'(lambda () ,form)
+  #+sb-xc-host `(sb-pcl::host-initfunction ',form (lambda () ,form)))
+#-sb-xc-host
+(defun condition-definition-forms (name parent-types compile-time definition report)
+  (declare (ignore parent-types))
+  `(,@compile-time
+    ,definition
+    ;; This needs to be after %DEFINE-CONDITION in case :REPORT
+    ;; is a lambda referring to condition slot accessors:
+    ;; they're not proclaimed as functions before it has run if
+    ;; we're under EVAL or loaded as source.
+    (%set-condition-report ',name ,report)))
+#+sb-xc-host
+(declaim (ftype function sb-pcl::check-xc-top-level))
+#+sb-xc-host
+(defun condition-definition-forms (name parent-types compile-time definition report)
+  (declare (ignore compile-time))
+  (sb-pcl::check-xc-top-level 'define-condition name)
+  `((eval-when (:compile-toplevel)
+      (sb-pcl::host-pcl-define-condition
+       ',name ',parent-types
+       '(progn ,definition
+               (%set-condition-report
+                ',name ,(and report
+                             `(sb-pcl::make-host-function
+                               '(condition-report ,name) nil #'error))))))
+    ,@(and report (list report))))
+
 (in-package "SB-PCL")
 
 ;;;; DEFCLASS macro and close personal friends
@@ -101,6 +135,15 @@
 (declaim (ftype function class-direct-slots))
 (declaim (ftype (function (t t t) (values cons t t t &optional)) make-structure-class-defstruct-form))
 
+;;; Whether host PCL has the class NAME already, as it is cross-compiled
+(declaim (inline host-pcl-class-p))
+(defun host-pcl-class-p (name)
+  (declare (ignorable name))
+  #+sb-xc-host
+  (and (cross-compiling-p)
+       (let ((cell (sb-kernel:find-classoid-cell name)))
+         (and cell (sb-kernel:classoid-cell-pcl-class cell) t))))
+
 ;;; Like the DEFMETHOD macro, the expansion of the DEFCLASS macro is
 ;;; fixed. DEFCLASS always expands into a call to LOAD-DEFCLASS. Until
 ;;; the meta-braid is set up, LOAD-DEFCLASS has a special definition
@@ -112,6 +155,12 @@
 ;;; installed by the file std-class.lisp
 (sb-xc:defmacro defclass (&environment env name direct-superclasses direct-slots &rest options)
   (check-class-name name nil)
+  ;; A class that host PCL has already is nothing more to cross-compile:
+  ;; the cross-compiler knows it (its type, its accessors' types), as it
+  ;; knows a structure it has (SB-XC:DEFSTRUCT).
+  (when (host-pcl-class-p name)
+    (return-from defclass
+      `(eval-when (:compile-toplevel) (note-host-pcl-source ',name))))
   (let ((expansion-state (make-array 4 :initial-element nil)))
     ;; FIXME: It would be nice to collect all errors from the
     ;; expansion of a defclass and signal them in a single go.
@@ -126,7 +175,7 @@
             ;; DEFSTRUCT-P should be true if the class is defined
             ;; with a metaclass STRUCTURE-CLASS, so that a DEFSTRUCT
             ;; is compiled for the class.
-            (defstruct-p (and (eq **boot-state** 'complete)
+            (defstruct-p (and (pcl-ready-p)
                               (let ((mclass (find-class metaclass nil)))
                                 (and mclass
                                      (*subtypep
@@ -190,7 +239,11 @@
                     ',*readers-for-this-defclass*
                     ',*writers-for-this-defclass*
                     ',*slot-names-for-this-defclass*))
-                 ,defclass-form)))))))
+                 ,(cond ((cross-compiling-p) ; the class is host PCL's
+                         (aver sb-kernel:*top-level-form-p*)
+                         `(eval-when (:compile-toplevel)
+                            (host-pcl-defclass ',name ',defclass-form)))
+                        (t defclass-form)))))))))
 
 (defun canonize-defclass-options (expansion-state class-name options)
   (declare (type (simple-vector 4) expansion-state))
@@ -339,17 +392,21 @@
   (cond ((and (or (eq initform t)
                   (equal initform ''t))
               (eq type t))
-         '(function constantly-t))
+         #-sb-xc-host '(function constantly-t)
+         #+sb-xc-host '(host-global-function 'constantly-t))
         ((and (or (eq initform nil)
                   (equal initform ''nil))
               (eq type t))
-         '(function constantly-nil))
+         #-sb-xc-host '(function constantly-nil)
+         #+sb-xc-host '(host-global-function 'constantly-nil))
         ((and (or (eql initform 0)
                   (equal initform ''0))
               (eq type t))
-         '(function constantly-0))
+         #-sb-xc-host '(function constantly-0)
+         #+sb-xc-host '(host-global-function 'constantly-0))
         (t
-         (let* ((initform `(sb-c::with-source-form ,source-form
+         (let* (#+sb-xc-host (form initform)
+                (initform `(sb-c::with-source-form ,source-form
                              (the* (,type :source-form ,initform
                                     ;; Don't want to insert a cast,
                                     ;; as a subclass may change the type,
@@ -363,8 +420,21 @@
                                (gensym)
                                `(function
                                  (lambda ()
-                                  (declare (optimize (sb-c:store-coverage-data 0)
-                                                     (sb-c:verify-arg-count 0)))
+                                  (declare (optimize ,@(target-qualities
+                                                        (sb-c:store-coverage-data 0)
+                                                        (sb-c:verify-arg-count 0))))
                                   ,initform))))
+             #+sb-xc-host ; host PCL's, which genesis can write
+             (setf (third entry) `(host-initfunction ',form ,(third entry)))
              (push entry *initfunctions-for-this-defclass*))
            (cadr entry)))))
+
+;;; PCL's DEFCLASSes that the cross-compiler itself loads (defs.lisp) make
+;;; the early class definitions which PCL's macros consult, as the target's
+;;; do.
+#+sb-xc-host
+(setf (cl:macro-function 'defclass)
+      (lambda (form env)
+        (declare (ignore env))
+        (let ((sb-c::*policy* (or sb-c::**baseline-policy** (sb-c::make-policy 0 0))))
+          (funcall (macro-function 'defclass) form nil))))

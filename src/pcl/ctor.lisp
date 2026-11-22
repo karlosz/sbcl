@@ -88,14 +88,14 @@
   (and (constantp form)
        (let ((constant (constant-form-value form)))
          (or (and (symbolp constant)
-                  (not (null (symbol-package constant))))
+                  (not (null (cl:symbol-package constant))))
              (classp form)))))
 
 (defun constant-symbol-p (form)
   (and (constantp form)
        (let ((constant (constant-form-value form)))
          (and (symbolp constant)
-              (not (null (symbol-package constant)))))))
+              (not (null (cl:symbol-package constant)))))))
 
 ;;; Somewhat akin to DEFAULT-INITARGS, but just collecting the defaulted
 ;;; initargs for the call.
@@ -125,6 +125,7 @@
 ;;;
 
 ;;; Type is either CTOR, for MAKE-INSTANCE, or ALLOCATOR, for ALLOCATE-INSTANCE
+#-sb-xc-host ; the target's
 (!defstruct-with-alternate-metaclass ctor
   :slot-names (type class-or-name class initargs state safe-p)
   :constructor %make-ctor
@@ -134,8 +135,8 @@
   :dd-type funcallable-structure)
 
 ;;; All defined ctors.
-(defglobal *all-ctors* (make-hash-table :test #'equal
-                                        :weakness :value))
+(define-cold-init-global *all-ctors* (make-hash-table :test #'equal
+                                                      :weakness :value))
 (declaim (hash-table *all-ctors*))
 
 (defun make-ctor-parameter-list (ctor)
@@ -281,7 +282,7 @@
         (t
          (bug "Something strange where symbol or class expected."))))
 
-(export '(+ctor-list-max-size+ +ctor-table-max-size+)) ; for a test
+#-sb-xc-host (export '(+ctor-list-max-size+ +ctor-table-max-size+)) ; for a test
 ;;; Max number of CTORs kept in an inline list cache. Once this is
 ;;; exceeded we switch to a table.
 (defconstant +ctor-list-max-size+ 12)
@@ -449,6 +450,7 @@
 ;;; This used to be a compiler macro but compiler macros are invoked
 ;;; before FOP compilation, while source transforms aren't, there's no
 ;;; reason to optimize make-instance for top-level forms
+#-sb-xc-host ; the target compiler's
 (sb-c:define-source-transform make-instance (&whole form &rest args &environment env)
   ;; Compiling an optimized constructor for a non-standard class means
   ;; compiling a lambda with (MAKE-INSTANCE #<SOME-CLASS X> ...) in it
@@ -458,6 +460,7 @@
         (make-instance->constructor-call form (safe-code-p env)))
       (values nil t)))
 
+#-sb-xc-host ; the target compiler's
 (sb-c:define-source-transform allocate-instance (class &rest initargs)
   (if (or *compiling-optimized-constructor*
           initargs)
@@ -694,15 +697,6 @@
                            #'slot-boundp-using-class
                            (list class proto slot)))
                 collect slot)))
-    ;; Cannot initialize these variables earlier because the generic
-    ;; functions don't exist when PCL is built.
-    (when (null *the-system-si-method*)
-      (setq *the-system-si-method*
-            (find-method #'shared-initialize
-                         () (list *the-class-slot-object* *the-class-t*)))
-      (setq *the-system-ii-method*
-            (find-method #'initialize-instance
-                         () (list *the-class-slot-object*))))
     ;; Note that when there are user-defined applicable methods on
     ;; MAKE-INSTANCE and/or ALLOCATE-INSTANCE, these will show up
     ;; together with the system-defined ones in what
@@ -738,9 +732,7 @@
     (methods &optional standard-method)
   (loop with primary-checked-p = nil
         for method in methods
-        as qualifiers = (if (consp method)
-                            (early-method-qualifiers method)
-                            (safe-method-qualifiers method))
+        as qualifiers = (safe-method-qualifiers method)
         when (or (eq :around (car qualifiers))
                  (and (null qualifiers)
                       (not primary-checked-p)
@@ -754,9 +746,7 @@
     (methods &optional standard-method)
   (loop with primary-checked-p = nil
         for method in methods
-        as qualifiers = (if (consp method)
-                            (early-method-qualifiers method)
-                            (safe-method-qualifiers method))
+        as qualifiers = (safe-method-qualifiers method)
         when (or (and (eq :around (car qualifiers))
                       (not (simple-next-method-call-p method)))
                  (and (null qualifiers)
@@ -938,9 +928,7 @@
 ;;; must be called.
 (defun standard-sort-methods (applicable-methods)
   (loop for method in applicable-methods
-        as qualifiers = (if (consp method)
-                            (early-method-qualifiers method)
-                            (safe-method-qualifiers method))
+        as qualifiers = (safe-method-qualifiers method)
         if (null qualifiers)
           collect method into primary
         else if (eq :around (car qualifiers))
@@ -1250,6 +1238,11 @@
 
 ;;; FIXME: CHECK-FOO-INITARGS share most of their bodies.
 (defun check-mi-initargs (class initargs)
+  ;; (host PCL makes the methods of SHARED-INITIALIZE etc. after the forms
+  ;; that make instances (MAKE-METHODS), so the check would reject what
+  ;; PCL's own source passes; the target computes what the checks cache when
+  ;; first needed)
+  #+sb-xc-host (return-from check-mi-initargs nil)
   (let* ((class-proto (class-prototype class))
          (keys (plist-keys initargs))
          (cache (plist-value class 'mi-initargs))
@@ -1273,6 +1266,7 @@
       (initarg-error class invalid-keys))))
 
 (defun check-ri-initargs (instance initargs)
+  #+sb-xc-host (return-from check-ri-initargs nil) ; (CHECK-MI-INITARGS)
   (let* ((class (class-of instance))
          (keys (plist-keys initargs))
          (cache (plist-value class 'ri-initargs))

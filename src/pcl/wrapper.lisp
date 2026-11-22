@@ -29,24 +29,6 @@
 (defmacro wrapper-class (wrapper)
   `(classoid-pcl-class (layout-classoid ,wrapper)))
 
-;;; This is called in BRAID when we are making wrappers for classes
-;;; whose slots are not initialized yet, and which may be built-in
-;;; classes.
-(defun !boot-make-wrapper (length name &optional (bitmap +layout-all-tagged+))
-  (let ((found (find-classoid name nil)))
-    (cond
-     (found
-      (let ((layout (classoid-layout found)))
-        (aver layout)
-        layout))
-     (t
-       (make-layout (hash-layout-name name)
-                    (make-standard-classoid :name name)
-                    :length length
-                    :flags (logior +pcl-object-layout-flag+ +strictly-boxed-flag+)
-                    :bitmap bitmap
-                    :invalid nil)))))
-
 ;;; In SBCL, as in CMU CL, the layouts (a.k.a wrappers) for built-in
 ;;; and structure classes already exist when PCL is initialized, so we
 ;;; don't necessarily always make a wrapper. Also, we help maintain
@@ -307,9 +289,7 @@
         (system    *the-class-system-class*)
         (frc       *the-class-forward-referenced-class*))
     (flet ((specializer->metatype (x)
-             (let* ((specializer-class (if (eq **boot-state** 'complete)
-                                           (specializer-class-or-nil x)
-                                           x))
+             (let* ((specializer-class (specializer-class-or-nil x))
                     (meta-specializer (class-of specializer-class)))
                (cond
                  ((eq x *the-class-t*) t)

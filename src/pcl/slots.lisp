@@ -25,7 +25,7 @@
 
 ;;;; ANSI CL condition for unbound slots
 
-(define-condition unbound-slot (cell-error)
+(sb-xc:define-condition unbound-slot (cell-error)
   ((instance :reader unbound-slot-instance :initarg :instance))
   (:report (lambda (condition stream)
              (handler-case
@@ -55,6 +55,8 @@
 
 ;;;; STANDARD-INSTANCE-ACCESS
 
+;;; ((CAS ...) functions are the target's only)
+#-sb-xc-host
 (declaim (inline standard-instance-access
                  (setf standard-instance-access)
                  (cas stadard-instance-access)
@@ -68,6 +70,7 @@
 (defun (setf standard-instance-access) (new-value instance location)
   (setf (clos-slots-ref (std-instance-slots instance) location) new-value))
 
+#-sb-xc-host
 (defun (cas standard-instance-access) (old-value new-value instance location)
   ;; FIXME: Maybe get rid of CLOS-SLOTS-REF entirely?
   (cas (svref (std-instance-slots instance) location) old-value new-value))
@@ -78,6 +81,7 @@
 (defun (setf funcallable-standard-instance-access) (new-value instance location)
   (setf (clos-slots-ref (fsc-instance-slots instance) location) new-value))
 
+#-sb-xc-host
 (defun (cas funcallable-standard-instance-access) (old-value new-value instance location)
   ;; FIXME: Maybe get rid of CLOS-SLOTS-REF entirely?
   (cas (svref (fsc-instance-slots instance) location) old-value new-value))
@@ -92,7 +96,7 @@
 ;;; brought to life, this might be inadmissible. Probably we would not store the
 ;;; fast map in such situations.
 (defun structure-slot-value (instance slot-name)
-  (declare (optimize (sb-c::insert-array-bounds-checks 0)))
+  #-sb-xc-host (declare (optimize (sb-c::insert-array-bounds-checks 0)))
   (let* ((layout (%instance-layout (truly-the structure-object instance)))
          (mapper (sb-kernel::layout-slot-mapper layout))
          (bits (cond ((functionp mapper)
@@ -104,7 +108,7 @@
     (if bits
         (let ((raw-type (logand (truly-the fixnum bits) sb-vm:dsd-raw-type-mask))
               (index (truly-the index (ash bits (- sb-vm:dsd-index-shift)))))
-          (declare (optimize (sb-c:insert-array-bounds-checks 0)))
+          #-sb-xc-host (declare (optimize (sb-c:insert-array-bounds-checks 0)))
           ;; We don't transform SLOT-VALUE to STRUCTURE-SLOT-VALUE in safety 3,
           ;; so this need not check for unbound-marker.
           (if (/= raw-type 0)
@@ -180,6 +184,7 @@
 (defun safe-set-slot-value (object slot-name new-value)
   (set-slot-value object slot-name new-value))
 
+#-sb-xc-host
 (defun (cas slot-value) (old-value new-value object slot-name)
   (let* ((wrapper (valid-wrapper-of object))
          (cell (or (find-slot-cell wrapper slot-name)

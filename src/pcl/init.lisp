@@ -38,8 +38,7 @@
     (when class-default-initargs
       (setf initargs (default-initargs initargs class-default-initargs)))
     (when initargs
-      (when (eq **boot-state** 'complete)
-        (check-mi-initargs class initargs)))
+      (check-mi-initargs class initargs))
     (let ((instance (apply #'allocate-instance class initargs)))
       (apply #'initialize-instance instance initargs)
       instance)))
@@ -61,7 +60,7 @@
   (apply #'shared-initialize instance nil initargs)
   instance)
 
-(defglobal **typecheck-cache** (make-hash-table :test #'equal :synchronized t))
+(define-cold-init-global **typecheck-cache** (make-hash-table :test #'equal :synchronized t))
 
 (defun generate-slotd-typecheck (slotd info)
   (let* ((type (slot-definition-type slotd))
@@ -294,9 +293,7 @@
     ;; just quit.
     (dolist (method methods)
       (multiple-value-bind (llks nreq nopt keys)
-          (analyze-lambda-list (if (consp method)
-                                   (early-method-lambda-list method)
-                                   (method-lambda-list method)))
+          (analyze-lambda-list (method-lambda-list method))
         (declare (ignore nreq nopt))
         (when (ll-kwds-allowp llks)
           (return-from check-initargs-values (values nil t)))

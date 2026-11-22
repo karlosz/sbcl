@@ -287,7 +287,8 @@ tree structure resulting from the evaluation of EXPRESSION."
     (error "The constant name is not a symbol: ~S" name))
   (with-single-package-locked-error (:symbol name
                                              "defining ~s as a constant")
-   (when (looks-like-name-of-special-var-p name)
+   (when (and *type-system-initialized*
+              (looks-like-name-of-special-var-p name))
      (style-warn 'asterisks-around-constant-variable-name
                  :format-control "Defining ~S as a constant"
                  :format-arguments (list name)))

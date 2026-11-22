@@ -449,6 +449,19 @@
 
 ;;;; main entries to object dumping
 
+#+sb-xc-host
+(progn
+;;; A function that dumps an object the dumper otherwise would not and
+;;; returns true, or returns false.  While there is one, each list is its
+;;; own.
+(defvar *xc-dump-object* nil)
+;;; A constant that the cross-compiler dumps by calling its FUNCTION on the
+;;; fasl-output, which leaves what it stands for on the stack: what the
+;;; cross-compiler writes for genesis of its own making (host PCL's objects,
+;;; src/cold/host-pcl-dump.lisp)
+(cl:defstruct (deferred-dump (:constructor make-deferred-dump (function)) (:copier nil))
+  (function nil :type function :read-only t)))
+
 ;;; This function deals with dumping objects that are complex enough
 ;;; so that we want to cache them in the table, rather than repeatedly
 ;;; dumping them. If the object is in the EQ-TABLE, then we push it,
@@ -462,11 +475,18 @@
     (cond ((fixnump index)
            (dump-push index file))
           ((cdr-similarity-p index file))
+          #+sb-xc-host
+          ((deferred-dump-p x) (funcall (deferred-dump-function x) file))
+          ;; one the cross-compiler dumps in another way (host PCL's
+          ;; objects: src/cold/host-pcl-dump.lisp)
+          #+sb-xc-host
+          ((and *xc-dump-object* (funcall *xc-dump-object* x file)))
           (t
            (typecase x
              (symbol (dump-symbol x file))
              (list
-              (cond ((not (coalesce-tree-p x))
+              (cond ((or #+sb-xc-host *xc-dump-object* ; (the identity of each)
+                         (not (coalesce-tree-p x)))
                      (dump-list x file)
                      (eq-save-object x file))
                     ((not (similar-check-table x file))
@@ -480,6 +500,11 @@
               (aver (not (classoid-p x)))
               (dump-object 'values-specifier-type file)
               (dump-object (type-specifier x) file)
+              (dump-fop 'fop-funcall file 1))
+             #+sb-xc-host
+             (sb-kernel::classoid-cell
+              (dump-object 'find-classoid-cell file)
+              (dump-object (sb-kernel:classoid-cell-name x) file)
               (dump-fop 'fop-funcall file 1))
              (instance
               (multiple-value-bind (slot-names slot-names-p)
@@ -567,6 +592,8 @@
          (if x
              (dump-non-immediate-object x file)
              (dump-fop 'fop-empty-list file)))
+        #+sb-xc-host
+        ((unbound-marker-p x) (dump-fop 'fop-misc-trap file)) ; (the target's)
         ((symbolp x)
          (if (eq x t)
              (dump-fop 'fop-truth file)
@@ -646,6 +673,14 @@
     (aver handle)
     (dump-push handle file)
     (dump-fop 'fop-funcall file 0))
+  (dump-pop file))
+
+;;; The same for the value of a global variable, which genesis may know
+#+sb-xc-host
+(defun fasl-dump-load-time-global-value (name file)
+  (dump-object 'symbol-global-value file)
+  (dump-object name file)
+  (dump-fop 'fop-funcall file 1)
   (dump-pop file))
 
 ;;; Return T iff CONSTANT has already been dumped. It's been dumped if
@@ -1319,6 +1354,19 @@
   (values))
 
 ;;; Dump the code, constants, etc. for component.
+;;; The names of the variables in the closure slots of ENTRY, in the order
+;;; IR2-CONVERT-ENCLOSE stores them: strings, as genesis finds a variable's
+;;; value by its name
+#+sb-xc-host
+(defun template-closure-vars (component entry)
+  (let* ((xep (the clambda (find entry (component-lambdas component) :key #'leaf-info)))
+         (closure (environment-closure (get-lambda-environment xep))))
+    (mapcar (lambda (what)
+              (if (and (lambda-var-p what) (not (lambda-var-indirect what)))
+                  (string (leaf-source-name what))
+                  (bug "~S closes over ~S" (entry-info-name entry) what)))
+            closure)))
+
 (defun fasl-dump-component (component assembly file)
   (declare (type component component))
   (declare (type fasl-output file))
@@ -1341,25 +1389,24 @@
         ;; When cross compiling, if the entry is a DEFUN, then we also
         ;; dump a FOP-FSET so that the cold loader can instantiate the
         ;; definition at cold-load time, allowing forward references
-        ;; to functions in top-level forms. If the entry is a
-        ;; DEFMETHOD, we dump a FOP-MSET so that the cold loader
-        ;; recognizes the method definition.
+        ;; to functions in top-level forms.
         #+sb-xc-host
         (let ((name (entry-info-name entry)))
           (cond ((legal-fun-name-p name)
                  (dump-object name file)
                  (dump-push entry-handle file)
                  (dump-fop 'fop-fset file))
-                ((and (listp name)
-                      (eq (first name) 'sb-pcl::fast-method))
-                 (let ((method (second name))
-                       (qualifiers (butlast (cddr name)))
-                       (specializers (first (last name))))
-                   (dump-object method file)
-                   (dump-object qualifiers file)
-                   (dump-object specializers file)
-                   (dump-push entry-handle file)
-                   (dump-fop 'fop-mset file)))))
+                ((typep name '(cons (member sb-pcl::fast-method sb-pcl::template
+                                            sb-kernel::condition-report)))
+                 ;; a function that host PCL's objects name: a method's, or
+                 ;; a TEMPLATE-LAMBDA's, of which genesis makes closures, so
+                 ;; it needs the variables in the closure's slots, in order
+                 (dump-object 'sb-fasl::host-pcl-op file)
+                 (dump-object :function file)
+                 (dump-object name file)
+                 (dump-object (template-closure-vars component entry) file)
+                 (dump-push entry-handle file)
+                 (dump-fop 'fop-funcall-for-effect file 4))))
         (setf (gethash entry (fasl-output-entry-table file)) entry-handle)
         (let ((old (gethash entry (fasl-output-patch-table file))))
           (when old
@@ -1472,7 +1519,7 @@
   (let ((circ (fasl-output-circularity-table file)))
     (dolist (slot-name slot-names)
       (if (slot-boundp object slot-name)
-          (let* ((value (slot-value object slot-name))
+          (let* ((value (cl:slot-value object slot-name))
                  (ref (gethash value circ)))
             (cond (ref
                    (push (make-circularity :type :slot-set
@@ -1487,7 +1534,7 @@
                    (sub-dump-object value file))))
           (dump-fop 'fop-misc-trap file))
       (sub-dump-object slot-name file)))
-  (sub-dump-object (class-name (class-of object)) file)
+  (sub-dump-object (cl:class-name (cl:class-of object)) file)
   (dump-fop 'fop-instance file (length slot-names)))
 
 ;;;; code coverage

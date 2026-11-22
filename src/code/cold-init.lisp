@@ -47,12 +47,13 @@
 
 (defun !c-runtime-noinform-p () (/= (extern-alien "lisp_startup_options" char) 0))
 
-;;; Allows the SIGNAL function to be called early.
+;;; Allows SIGNAL, WARN and ERROR to be called early.
 (defun !signal-function-cold-init ()
-  #+sb-devel
-  (progn
-    (setq *break-on-signals* nil)
-    (setq sb-kernel::*current-error-depth* 0))
+  (setq *break-on-signals* nil)
+  (setq sb-kernel::**initial-handler-clusters** (list nil))
+  (setq sb-kernel::*current-error-depth* 0)
+  (setq sb-kernel:*maximum-error-depth* 10)
+  #+sb-devel (setq sb-kernel::*check-type-error-consistency* nil)
   (setq sb-debug:*stack-top-hint* nil))
 
 (defun !printer-control-init ()
@@ -120,6 +121,12 @@
     (when list
       (format t "~&cross-compiler SXHASH tests passed: ~D cases~%" (length list)))))
 
+;;; This exists only to show that the cross-compiler can constant-fold
+;;; a constant index into a literal array without crashing.
+(defun !test-svref-folding ()
+  (let ((z #(42 test)))
+    (if (< (svref z 0) 100) t nil)))
+
 ;;; called when a cold system starts up
 (defun !cold-init ()
   "Give the world a shove and hope it spins."
@@ -128,8 +135,6 @@
   #+sb-show (setq */show* t)
   (setq sb-vm::*immobile-codeblob-tree* nil
         sb-vm::*dynspace-codeblob-tree* nil)
-  (setq sb-kernel::*defstruct-hooks* '(sb-kernel::!bootstrap-defstruct-hook)
-        sb-kernel::*struct-access-fragments-delayed* nil)
   (let ((stream (!make-cold-stderr-stream)))
     (setq *error-output* stream
           *standard-output* stream
@@ -151,6 +156,7 @@
   (show-and-call !random-cold-init)
 
   (setq sb-c::*compilation-unit* nil) ; its DEFVAR is not processed yet
+  (setq *hashset-print-statistics* nil) ; nor this one, for hashsets that grow
 
   ;; All sorts of things need INFO and/or (SETF INFO).
   (/show0 "about to SHOW-AND-CALL !GLOBALDB-COLD-INIT")
@@ -163,11 +169,13 @@
   ;; not after the core is produced: anything in *THREAD-LOCAL-SPECIALS* must
   ;; have its initialization form evaluable.  This is surely fine for constants
   ;; but not as clear for *HANDLER-CLUSTERS* which takes its value from
-  ;; **INITIAL-HANDLER-CLUSTERS**. As it happens, we're ok, but that's just one
-  ;; example, so sometimes you have to be careful with DEFINE-THREAD-LOCAL.
+  ;; **INITIAL-HANDLER-CLUSTERS**, so !SIGNAL-FUNCTION-COLD-INIT sets that.
+  ;; It's just one example, so sometimes you have to be careful with
+  ;; DEFINE-THREAD-LOCAL.
   (sb-thread::init-main-thread)
 
   (show-and-call !hash-table-cold-init)
+  (show-and-call sb-pcl::!pcl-globals-cold-init)
 
   ;; not sure why this is needed on some architectures. Dark magic.
   #-linkage-space
@@ -214,6 +222,17 @@
   ;; forms run.
   (show-and-call !type-class-cold-init)
   (show-and-call !classes-cold-init)
+  ;; Genesis wrote the classoids and their layouts.  Each is a subclassoid
+  ;; of its layout's ancestors', as REGISTER-LAYOUT makes it.
+  (do-all-symbols (name)
+    (let ((classoid (find-classoid name nil)))
+      (when (and classoid (eq (classoid-name classoid) name))
+        (let ((layout (sb-kernel:classoid-layout classoid)))
+          (unless (= (sb-kernel:layout-clos-hash layout) (hash-layout-name name))
+            (bug "XC layout hash calculation failed"))
+          (dovector (super (sb-kernel:layout-inherits layout))
+            (sb-kernel::add-subclassoid (sb-kernel:layout-classoid super)
+                                        classoid layout))))))
   (show-and-call sb-kernel::!primordial-type-cold-init)
 
   (show-and-call !type-cold-init)
@@ -228,7 +247,6 @@
   (unless (!c-runtime-noinform-p)
     (write `("Length(TLFs)=" ,(length *!cold-toplevels*)) :escape nil))
 
-  (setq sb-pcl::*!docstrings* nil) ; needed before any documentation is set
   (setq sb-c::*queued-proclaims* nil) ; needed before any proclaims are run
   (setq *code-coverage-info* ; needed to note / record code coverage
         (cons (make-hash-table :test 'equal :synchronized t)
@@ -245,7 +263,10 @@
          (funcall toplevel-thing))
         ((cons (eql :load-time-value))
          (setf (svref *!load-time-values* (third toplevel-thing))
-               (funcall (second toplevel-thing))))
+               (let ((value (second toplevel-thing)))
+                 (if (symbolp value) ; a global variable's
+                     (symbol-global-value value)
+                     (funcall value)))))
         ((cons (eql :load-time-value-fixup))
          (destructuring-bind (object index value) (cdr toplevel-thing)
            (let ((replacement (svref *!load-time-values* value)))
@@ -312,8 +333,6 @@
 
   (show-and-call float-cold-init-or-reinit)
 
-  (show-and-call !class-finalize)
-
   ;; The reader and printer are initialized very late, so that they
   ;; can do hairy things like invoking the compiler as part of their
   ;; initialization.
@@ -327,8 +346,6 @@
   (sb-pretty:!pprint-cold-init)
   (setq *print-level* nil *print-length* nil) ; restore defaults
 
-  ;; Enable normal (post-cold-init) behavior of INFINITE-ERROR-PROTECT.
-  (setf sb-kernel:*maximum-error-depth* 10)
   (/show0 "enabling internal errors")
   (setf (extern-alien "internal_errors_enabled" int) 1)
 
@@ -349,6 +366,9 @@
   (/show0 "enabling GC")
   (setq *gc-inhibit* nil)
   #+sb-thread (finalizer-thread-start)
+
+  ;; what genesis could not write of the class hierarchy
+  (sb-pcl::!finish-genesis-braid)
 
   ;; The show is on.
   (/show0 "going into toplevel loop")

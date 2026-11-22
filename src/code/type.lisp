@@ -1617,10 +1617,9 @@
 (defmacro type-context-cacheable (x)
   `(not (logtest (type-context-options ,x) +type-parse-cache-inhibit+)))
 
-#-sb-xc-host
-(progn (declaim (inline class-classoid))
-       (defun class-classoid (class)
-         (layout-classoid (sb-pcl::class-wrapper class))))
+(declaim (inline class-classoid))
+(defun class-classoid (class)
+  (layout-classoid (sb-pcl::class-wrapper class)))
 
 ;;; HAIRY type-class has to be defined prior to defining %PARSE-TYPE.
 ;; ENUMERABLE-P is T because a hairy type could be equivalent to a MEMBER type.

@@ -21,6 +21,39 @@
 
 (declaim (declaration explicit-check always-bound))
 
+;;; PCL's names, shadowed (set-up-cold-packages.lisp's *PCL-SHADOWS*), are
+;;; the host's CLOS's to the cross-compiler
+(eval-when (:compile-toplevel :load-toplevel :execute)
+(defun uncross-pcl-name (name)
+  (cond ((and (symbolp name) (eq (cl:symbol-package name) (find-package "SB-XC"))
+              (member (symbol-name name) sb-cold::*pcl-shadows* :test #'string=))
+         (find-symbol (symbol-name name) "CL"))
+        ((consp name) (mapcar #'uncross-pcl-name name))
+        (t name))))
+;;; Generic functions and methods are the host's in make-host-1, as
+;;; structures are: they are the cross-compiler's.  PCL's own are not: they
+;;; are queued until host PCL is built of them (HOST-PCL-BUILD-PROPER,
+;;; fixup.lisp)
+(defvar sb-cold::*host-pcl-record* nil) ; (kind package form), last first
+(defun sb-pcl::!host-load-record (kind form)
+  `(push (list ',kind *package* ',form) sb-cold::*host-pcl-record*))
+(defmacro sb-xc:defgeneric (&whole form name &rest rest)
+  (if (eq *package* (find-package "SB-PCL"))
+      (sb-pcl::!host-load-record :generic-function form)
+      `(cl:defgeneric ,(uncross-pcl-name name) ,@rest)))
+(defmacro sb-xc:defmethod (&whole form name &rest rest)
+  (when (eq *package* (find-package "SB-PCL"))
+    (return-from sb-xc:defmethod (sb-pcl::!host-load-record :method form)))
+  (let* ((qualifiers (loop while (and rest (atom (car rest))) collect (pop rest)))
+         (lambda-list (pop rest)))
+    `(cl:defmethod ,(uncross-pcl-name name) ,@qualifiers
+       ,(let ((rest (member-if (lambda (p) (member p cl:lambda-list-keywords)) lambda-list)))
+          (append (mapcar (lambda (p)
+                            (if (consp p) (list (first p) (uncross-pcl-name (second p))) p))
+                          (ldiff lambda-list rest))
+                  rest))
+       ,@rest)))
+
 ;;; CMUCL warns about NIL not being an integer
 #+host-quirks-cmu
 (declaim (notinline position position-if position-if-not))
@@ -41,6 +74,11 @@
        ,@doc)))
 
 (defmacro define-load-time-global (&rest args) `(defvar ,@args))
+
+;;; (PCL proper's only)
+(defmacro sb-xc:define-method-combination (&whole form &rest args)
+  (declare (ignore args))
+  (sb-pcl::!host-load-record :method-combination form))
 
 (defmacro sb-xc:defconstant (&rest args)
   `(eval-when (:compile-toplevel :load-toplevel :execute)

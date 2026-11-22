@@ -78,6 +78,8 @@
   ;; It's not worth bothering to teach the compiler to efficiently transform
   ;; a type test involving FUNCALLABLE-STANDARD-OBJECT, not the least
   ;; of the problems being that the type isn't known during make-host-2.
+  ;; (On the host, FIN is host PCL's: src/code/cross-pcl.lisp.)
+  #-sb-xc-host
   (unless (and (function-with-layout-p fin)
                (logtest (layout-flags (%fun-layout fin))
                         +pcl-object-layout-flag+))
@@ -119,6 +121,37 @@
 (defun std-instance-p (x)
   (%instancep x))
 
+;;; A closure that genesis can make for the objects of the class
+;;; hierarchy it writes: its function is named (TEMPLATE . NAME), and VARS
+;;; are the variables it may close over (see src/cold/host-pcl-dump.lisp).
+(defmacro template-lambda ((&rest name) (&rest vars) lambda-list &body body)
+  #-sb-xc-host (declare (ignore vars))
+  #+sb-xc-host ; the host's PCL notes what genesis makes it of
+  `(make-host-function '(template ,@name)
+                       (list ,@(mapcar (lambda (var) `(cons ',var ,var)) vars))
+                       (lambda ,lambda-list ,@body))
+  #-sb-xc-host
+  `(named-lambda (template ,@name) ,lambda-list ,@body))
+;;; #'NAME, which genesis can write among those objects
+(defmacro !global-function (name)
+  #+sb-xc-host `(host-global-function ',name)
+  #-sb-xc-host `#',name)
+
+;;; A global that CLOS may need before the toplevel form that would set it:
+;;; cold init sets it first (!PCL-GLOBALS-COLD-INIT, fixup.lisp), and a hash
+;;; table gets host PCL's entries, which genesis writes
+#+sb-xc-host (defvar *cold-init-globals* nil) ; (name form), last first
+(defmacro define-cold-init-global (name form)
+  `(progn
+     #+sb-xc-host (push '(,name ,form) *cold-init-globals*)
+     (define-load-time-global ,name
+       ;; The host's table lacks what only the target's MAKE-HASH-TABLE takes,
+       ;; which the form above, the target's, keeps.
+       ,(or #+sb-xc-host
+            (when (typep form '(cons (eql make-hash-table)))
+              `(sb-impl::make-system-hash-table ,@(cdr form)))
+            form))))
+
 ;;; When given a funcallable instance, SET-FUN-NAME *must* side-effect
 ;;; that FIN to give it the name. When given any other kind of
 ;;; function SET-FUN-NAME is allowed to return a new function which is
@@ -129,6 +162,7 @@
 ;;; the new value.)
 ;; This is an absolutely terrible name for a function which both assigns
 ;; the name slot of a function, and _sometimes_ binds a name to a function.
+#-sb-xc-host ; (the host's is src/cold/host-pcl.lisp's)
 (defun set-fun-name (fun new-name)
   "Set the name of a compiled function object. Return the function."
   (when (valid-function-name-p fun)
@@ -183,7 +217,7 @@
   ;; Suppress a code-deletion note.  FIXME: doing the FIXME above,
   ;; integrating PCL more with the compiler, would remove the need for
   ;; this icky stuff.
-  (declare (optimize (inhibit-warnings 3)))
+  #-sb-xc-host (declare (optimize (inhibit-warnings 3)))
   ;; Was: (WHEN (PCL-INSTANCE-P INSTANCE) (GET-SLOTS INSTANCE))
   ;; but we can do better then to perform STD-/FSC- discrimination twice
   ;; (once in the test of PCL-INSTANCE-P and once in GET-SLOTS).

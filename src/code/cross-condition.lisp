@@ -11,6 +11,14 @@
 
 (in-package "SB-KERNEL")
 
+;;; DEFINE-CONDITION for the target and the host alike: the host's, but for
+;;; CL's conditions, which the host has.  (Cross-compiling, target-error.lisp's
+;;; DEFINE-CONDITION is SB-XC:DEFINE-CONDITION, and the host gets the
+;;; condition as well: HOST-PCL-DEFINE-CONDITION.)
+(defmacro sb-xc:define-condition (name parent-types slot-specs &rest options)
+  (unless (eq (cl:symbol-package name) (find-package "CL"))
+    `(cl:define-condition ,name ,parent-types ,slot-specs ,@options)))
+
 (define-condition simple-style-warning (simple-condition style-warning) ())
 (defun style-warn (datum &rest arguments)
   ;; Cross-compiler needs a special-case for DATUM being a string,
@@ -88,11 +96,20 @@ which can be found at <http://sbcl.sourceforge.net/>.~:@>"
                      (duplicate-definition-name c))))
   (:default-initargs :references '((:ansi-cl :section (3 2 2 3)))))
 
-;;; These should never be instantiated before the real definitions
-;;; come in.
-(deftype package-lock-violation () nil)
-(deftype package-locked-error () nil)
-(deftype symbol-package-locked-error () nil)
+;;; target-error.lisp's, which host PCL signals as it builds with the
+;;; cross-compiler (HOST-PCL-BUILD-PROPER)
+(define-condition redefinition-warning (style-warning)
+  ((name :initarg :name) (new-location :initarg :new-location)))
+(define-condition redefinition-with-defgeneric (redefinition-warning) ())
+(define-condition redefinition-with-defmethod (redefinition-warning)
+  ((qualifiers :initarg :qualifiers) (specializers :initarg :specializers)
+   (old-method :initarg :old-method)))
+
+;;; The host never makes these.
+(define-condition package-lock-violation
+    (package-error reference-condition simple-condition) ())
+(define-condition package-locked-error (package-lock-violation) ())
+(define-condition symbol-package-locked-error (package-lock-violation) ())
 
 (define-condition sb-c:inlining-dependency-failure
     ;; By inheriting from WARNING, not STYLE-WARNING,

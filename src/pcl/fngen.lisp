@@ -23,6 +23,7 @@
 
 (in-package "SB-PCL")
 
+#-sb-xc-host ; (src/cold/host-pcl.lisp)
 (defun pcl-compile (expr safety)
   (labels ((strictly-heap-p (x)
              (or (atom x)
@@ -132,7 +133,7 @@
 ;;; table by hand, use GET-FUN-GENERATOR and ENSURE-FGEN.
 ;;; We use explicit locking for properly scoped R/M/W operation without
 ;;; recursion on the mutex. So the table is not specified as :SYNCHRONIZED.
-(define-load-time-global *fgens* (make-hash-table :test #'equal))
+(define-cold-init-global *fgens* (make-hash-table :test #'equal))
 
 (defun ensure-fgen (test gensyms generator generator-lambda system)
   (let ((table *fgens*))
@@ -163,10 +164,11 @@
 
 (defun get-new-fun-generator (lambda test code-converter)
   (multiple-value-bind (code gensyms) (compute-code lambda code-converter)
+    ;; (CODE is a LAMBDA or NAMED-LAMBDA form, which make the function)
     (let ((generator-lambda `(lambda ,gensyms
                                (declare (optimize (sb-c:store-source-form 0)
                                                   (sb-c::store-xref-data 0)))
-                               (function ,code))))
+                               ,code)))
       (let ((generator (pcl-compile generator-lambda :safe)))
         (ensure-fgen test gensyms generator generator-lambda nil)
         generator))))

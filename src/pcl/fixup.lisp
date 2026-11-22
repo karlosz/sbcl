@@ -23,9 +23,33 @@
 
 (in-package "SB-PCL")
 
-(!fix-early-generic-functions)
+;;; The methods of functions that are called as such, too
+(defmethod add-method ((generic-function standard-generic-function) (method method))
+  (real-add-method generic-function method))
+(defmethod get-method ((generic-function standard-generic-function)
+                       qualifiers specializers &optional (errorp t))
+  (real-get-method generic-function qualifiers specializers errorp))
+(defmethod make-method-lambda
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method)
+     lambda-expression environment)
+  (real-make-method-lambda proto-generic-function proto-method
+                           lambda-expression environment))
+(defmethod make-method-initargs-form
+    ((proto-generic-function standard-generic-function)
+     (proto-method standard-method)
+     lambda-expression lambda-list environment)
+  (real-make-method-initargs-form proto-generic-function proto-method
+                                  lambda-expression lambda-list environment))
+(defmethod compute-effective-method
+    ((generic-function generic-function)
+     (combin standard-method-combination) applicable-methods)
+  (standard-compute-effective-method generic-function combin applicable-methods))
+(defmethod compute-effective-method
+    ((generic-function generic-function)
+     (combin short-method-combination) applicable-methods)
+  (short-compute-effective-method generic-function combin applicable-methods))
 
-(fmakunbound 'ensure-accessor)
 (defun ensure-accessor (fun-name) ; Make FUN-NAME exist as a GF if it doesn't
   (destructuring-bind (slot-name method) (cddr fun-name)
     (let ((reader-specializers (load-time-value (list (find-class 'slot-object)) t))
@@ -72,32 +96,81 @@
                                         lambda-list specializers
                                         initargs doc :slot-name slot-name)))))))
 
-(dolist (gf-name *!temporary-ensure-accessor-functions*)
-  ; (format t "~&Genericizing ~S~%" gf-name)
-  (fmakunbound gf-name)
-  (ensure-accessor gf-name))
+;;; PCL proper's classes, generic functions and methods so far, on the host
+;;; (where the target's PCL, booted, would fix its early generic functions),
+;;; and what is made of them below
+#+sb-xc-host (host-pcl-build-proper)
 
-(setq sb-kernel::*defstruct-hooks* '(ensure-defstruct-class))
-(compute-standard-slot-locations)
-(dolist (s '(condition function structure-object))
-  (sb-kernel::do-subclassoids ((k v) (find-classoid s))
-    (declare (ignore v))
-    (find-class (classoid-name k))))
-(setq **boot-state** 'complete)
+#+sb-xc-host (compute-standard-slot-locations)
+
+;;; As cold init begins: the globals that CLOS may need before the toplevel
+;;; forms that would set them (DEFINE-COLD-INIT-GLOBAL), the hash tables with
+;;; host PCL's entries, which genesis writes
+#-sb-xc-host
+(macrolet ((def ()
+             `(defun !pcl-globals-cold-init ()
+                ,@(loop for (name form) in (reverse *cold-init-globals*)
+                        collect `(setq ,name ,form))
+                (loop for (name . entries) in (shiftf *!genesis-table-entries* nil)
+                      do (loop for (key value) on entries by #'cddr
+                               do (setf (gethash key (symbol-value name)) value))))))
+  (def))
+
+;;; What genesis could not write (src/cold/host-pcl-dump.lisp), after cold
+;;; init's toplevel forms
+#-sb-xc-host
+(defun !finish-genesis-braid ()
+  (loop for (name nil nil nil prototype) in *built-in-classes*
+        do (setf (slot-value (find-class name) 'prototype) prototype))
+  ;; Structures' slot mappers, as when PCL makes a class
+  (dolist (s '(function structure-object))
+    (sb-kernel::do-subclassoids ((classoid layout) (find-classoid s))
+      (when (structure-class-p (find-class (classoid-name classoid)))
+        (sb-kernel::install-struct-slot-mapper layout))))
+  ;; What cold init's DEFKNOWNs and FTYPE declarations say of a function
+  ;; isn't true of a generic one (NOTE-GF-SIGNATURE), as anyone may add
+  ;; methods to it.
+  (dolist (name (shiftf *!genesis-generic-functions* nil))
+    (setf (info :function :type name) :generic-function
+          (info :function :where-from name) :defined-method
+          (info :function :info name) nil)
+    ;; Its method combination's set of generic functions is not written.
+    (let* ((gf (fdefinition name))
+           (mc (generic-function-method-combination gf)))
+      (unless (method-combination-%generic-functions mc)
+        (setf (slot-value mc '%generic-functions) (make-gf-hashset)))
+      (add-to-weak-hashset gf (method-combination-%generic-functions mc)))))
+
+;;; What host PCL has computed of effective methods, as its build ends
+;;; (RUN-PASS-2): the target computes its own
+#+sb-xc-host
+(defun clear-host-emfs ()
+  (dolist (gf (sb-fasl::host-pcl-generic-functions))
+    (setf (gf-info-static-c-a-m-emf (gf-arg-info gf)) nil)
+    (dolist (method (generic-function-methods gf))
+      (setf (method-em-cache method) nil))))
 
 ;;; CLASS-PROTOTYPE for FUNCTION should not use ALLOCATE-INSTANCE.
 ;;;
+#+sb-xc-host
 (let ((class (find-class 'function)))
-  (setf (slot-value class 'prototype) #'identity))
+  (setf (slot-value class 'prototype) (!global-function identity)))
+
+#+sb-xc-host (!hook-in-or-method-combination) ; (defcombin.lisp)
+
+#+sb-xc-host (!proclaim-incompatible-classes) ; (methods.lisp)
 
 ;;; consistency check: all our standard SLOT-VALUE-USING-CLASS methods are available
-;;; and distinct from each other.
+;;; and distinct from each other.  (On the host they are made as their file
+;;; is cross-compiled.)
+#-sb-xc-host
 (let (set)
   (dolist (type '(reader writer boundp makunbound))
     (dolist (fun '(standard-svuc-method structure-svuc-method condition-svuc-method))
       (pushnew (funcall fun type) set)))
   (assert (= (length set) 12)))
 
+#-sb-xc-host
 (dolist (symbol '(add-method allocate-instance class-name compute-applicable-methods
                   ensure-generic-function make-instance method-qualifiers
                   remove-method add-dependent add-direct-method add-direct-subclass
@@ -144,6 +217,7 @@
 (in-package "SB-KERNEL")
 (defun slot-object-p (x) (typep x '(or structure-object standard-object condition)))
 
+#-sb-xc-host
 (flet ((set-predicate (classoid-name pred)
          (let ((c (find-classoid classoid-name)))
            (%instance-set c (get-dsd-index built-in-classoid predicate)

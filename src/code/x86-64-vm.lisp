@@ -266,8 +266,8 @@
       ;; Scavenging these words when you shouldn't is actually harmless
       ;; because by a stroke of luck, they all look fixnum-tagged.
       (setf (sap-ref-sap sap -8) sap
-            (sap-ref-word sap 0) #xFF00000009058B48
-            (sap-ref-word sap 8) #x00000000BB90FD60)))
+            (sap-ref-word sap 0) funinstance-prologue-word0
+            (sap-ref-word sap 8) funinstance-prologue-word1)))
   (update-dynamic-space-code-tree fin)
   fin)
 

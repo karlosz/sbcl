@@ -50,12 +50,12 @@
 
 ;;; Used for interning parts of SLOT-NAME-LISTS, as part of
 ;;; PV-TABLE interning -- just to save space.
-(define-load-time-global *slot-name-lists*
+(define-cold-init-global *slot-name-lists*
     (make-hashset 64 #'list-elts-eq #'sb-c::hash-list-of-symbols))
 
 ;;; Used for interning PV-TABLES, keyed by the SLOT-NAME-LISTS
 ;;; used.
-(define-load-time-global *pv-tables* (make-hash-table :test 'equal))
+(define-cold-init-global *pv-tables* (make-hash-table :test 'equal))
 
 ;;; ...and one lock to rule them. Lock because for certain (rare)
 ;;; cases this lock might be grabbed in the course of method dispatch
@@ -79,22 +79,21 @@
       (%intern-pv-table (mapcar #'intern-slot-names slot-name-lists)))))
 
 (defun use-standard-slot-access-p (class slot-name type)
-  (or (not (eq **boot-state** 'complete))
-      (and (std-class-p class)
-           (let ((slotd (find-slot-definition class slot-name)))
-             (and slotd
-                  (slot-accessor-std-p slotd type))))))
+  (and (std-class-p class)
+       (let ((slotd (find-slot-definition class slot-name)))
+         (and slotd
+              (slot-accessor-std-p slotd type)))))
 
 (defun slot-missing-info (class slot-name)
   (make-slot-info
-   :reader (lambda (object)
+   :reader (template-lambda (slot-missing :reader) (class slot-name) (object)
              (values (slot-missing class object slot-name 'slot-value)))
-   :boundp (lambda (object)
+   :boundp (template-lambda (slot-missing :boundp) (class slot-name) (object)
              (and (slot-missing class object slot-name 'slot-boundp) t))
-   :writer (lambda (new-value object)
+   :writer (template-lambda (slot-missing :writer) (class slot-name) (new-value object)
              (slot-missing class object slot-name 'setf new-value)
              new-value)
-   :makunbound (lambda (object)
+   :makunbound (template-lambda (slot-missing :makunbound) (class slot-name) (object)
                  (slot-missing class object slot-name 'slot-makunbound)
                  object)))
 
@@ -170,8 +169,7 @@
                                                        parameter-or-nil
                                                        env)))
                    (class (find-class class-name nil)))
-              (cond ((or (not (eq **boot-state** 'complete))
-                         (forward-referenced-class-p class))
+              (cond ((forward-referenced-class-p class)
                      (setf class nil))
                     ((and class (not (class-finalized-p class)))
                      (unless (try-finalize-inheritance class)
@@ -291,8 +289,7 @@
   (let ((class (if (consp sparameter) (cdr sparameter) *the-class-t*))
         (parameter (if (consp sparameter) (car sparameter) sparameter))
         slotd)
-    (if (and (eq **boot-state** 'complete)
-             (classp class)
+    (if (and (classp class)
              (typep (setq slotd (find-slot-definition class slot-name))
                     'structure-effective-slot-definition))
         (ecase read/write
@@ -344,8 +341,7 @@
   (let ((class (and (constantp class-form) (constant-form-value class-form)))
         (slot-name (and (constantp slot-name-form)
                         (constant-form-value slot-name-form))))
-    (and (eq **boot-state** 'complete)
-         (standard-class-p class)
+    (and (standard-class-p class)
          (not (eq class *the-class-t*)) ; shouldn't happen, though.
          (let ((slotd (find-slot-definition class slot-name)))
            (and slotd (eq :class (slot-definition-allocation slotd)))))))
@@ -360,25 +356,23 @@
   ;; This is needed because DEFCLASS generates accessor methods before possible
   ;; SLOT-VALUE-USING-CLASS methods are defined, which causes them to take
   ;; the slow path unless we make the conservative assumption here.
-  (if (eq **boot-state** 'complete)
-      (let (slotd)
-        (cond ((or
-                ;; Conditions, and classes for which FIND-CLASS
-                ;; doesn't return them yet.
-                (not (std-class-p class))
-                ;; Should not happen... (FIXME: assert instead?)
-                (eq class *the-class-t*)
-                (not (class-finalized-p class))
-                ;; Strangeness...
-                (not (setf slotd (find-slot-definition class slot-name))))
-               :accessor)
-              ((and (slot-accessor-std-p slotd type)
-                    (or (not conservative) (eq *the-class-standard-class* (class-of class))))
-               ;; The best case.
-               :standard)
-              (t
-               :custom)))
-      :standard))
+  (let (slotd)
+    (cond ((or
+            ;; Conditions, and classes for which FIND-CLASS
+            ;; doesn't return them yet.
+            (not (std-class-p class))
+            ;; Should not happen... (FIXME: assert instead?)
+            (eq class *the-class-t*)
+            (not (class-finalized-p class))
+            ;; Strangeness...
+            (not (setf slotd (find-slot-definition class slot-name))))
+           :accessor)
+          ((and (slot-accessor-std-p slotd type)
+                (or (not conservative) (eq *the-class-standard-class* (class-of class))))
+           ;; The best case.
+           :standard)
+          (t
+           :custom))))
 
 ;;;; SLOT-VALUE
 
@@ -794,25 +788,33 @@
                                   (append req-args (list '&rest rest-arg))
                                   (if call-next-method-p
                                       req-args
-                                      lambda-list))))
+                                      lambda-list)))
+             (fmf `(,@(cond (*method-function-template*
+                             `(template-lambda ,(car *method-function-template*)
+                                               ,(cdr *method-function-template*)))
+                            (*method-name*
+                             ;; function name
+                             (list 'named-lambda `(fast-method ,@*method-name*)))
+                            (t '(lambda)))
+                     ;; The lambda-list of the FMF
+                     (.pv. .next-method-call. ,@fmf-lambda-list)
+                     ;; body of the function
+                     (declare (ignorable .pv. .next-method-call.)
+                              (disable-package-locks pv-env-environment))
+                     ,@outer-decls
+                     (symbol-macrolet ((pv-env-environment default))
+                       (fast-lexical-method-functions
+                           (,bind-list .next-method-call. ,req-args ,rest-arg
+                             ,@(cdddr lmf-params))
+                         ,@inner-decls
+                         ,@body-sans-decls)))))
+        #+sb-xc-host
+        (when (and (cross-compiling-p) *method-name* (not *method-function-template*))
+          (setq *xc-method-function* fmf
+                fmf `(make-host-function '(fast-method ,@*method-name*) nil #'error)))
         `(list*
           :function
-          (let* ((fmf (,(if *method-name* 'named-lambda 'lambda)
-                        ,@(when *method-name*
-                                ;; function name
-                                (list `(fast-method ,@*method-name*)))
-                        ;; The lambda-list of the FMF
-                        (.pv. .next-method-call. ,@fmf-lambda-list)
-                        ;; body of the function
-                        (declare (ignorable .pv. .next-method-call.)
-                                 (disable-package-locks pv-env-environment))
-                        ,@outer-decls
-                        (symbol-macrolet ((pv-env-environment default))
-                          (fast-lexical-method-functions
-                              (,bind-list .next-method-call. ,req-args ,rest-arg
-                                ,@(cdddr lmf-params))
-                            ,@inner-decls
-                            ,@body-sans-decls))))
+          (let* ((fmf ,fmf)
                  (mf (%make-method-function fmf)))
             (setf (%funcallable-instance-fun mf)
                   (method-function-from-fast-function fmf ',(getf initargs 'plist)))
@@ -831,7 +833,7 @@
          (pv-table (when snl
                      (intern-pv-table :slot-name-lists snl))))
     (setq method-function
-          (lambda (method-args next-methods)
+          (template-lambda (method-function-from-fast-function) (pv-table fmf) (method-args next-methods)
             (let* ((pv (when pv-table
                          (get-pv method-args pv-table)))
                    (nm (car next-methods))

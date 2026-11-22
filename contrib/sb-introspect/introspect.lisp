@@ -731,11 +731,7 @@ or a method combination name."
   "Return functions called by FUNCTION."
   (if (typep function 'generic-function)
       (loop for method in (sb-mop:generic-function-methods function)
-            for method-fun = (sb-mop:method-function method)
-            append (find-function-callees
-                    (if (typep (%fun-name method-fun) '(cons (eql sb-pcl::call)))
-                        (sb-kernel:%closure-index-ref  method-fun 0)
-                        method-fun)))
+            append (find-function-callees (sb-mop:method-function method)))
       (let ((callees '()))
         #+linkage-space
         (dolist (index (sb-c:unpack-code-fixup-locs

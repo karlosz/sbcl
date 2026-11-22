@@ -266,6 +266,45 @@
     ;; Add eval-when to it
     "DEFCONSTANT"))
 
+;;; CLOS's, which are PCL's on the host (src/cold/host-pcl.lisp), apart from
+;;; the host's CLOS.  The cross-compiler's own generic functions and methods
+;;; are the host's (cross-early.lisp), as its calls of these are
+;;; (cross-misc.lisp)
+(defparameter *pcl-shadows*
+  '("DEFCLASS"
+    "FIND-CLASS"
+    "CLASS-OF"
+    "DEFGENERIC"
+    "ENSURE-GENERIC-FUNCTION"
+    "ADD-METHOD"
+    "REMOVE-METHOD"
+    "CALL-METHOD"
+    "INVALID-METHOD-ERROR"
+    "METHOD-COMBINATION-ERROR"
+    "CLASS-NAME"
+    "METHOD-QUALIFIERS"
+    "SLOT-VALUE"
+    "DEFMETHOD" "WITH-ACCESSORS" "WITH-SLOTS" "DEFINE-METHOD-COMBINATION"
+    "CLOSE" "INPUT-STREAM-P" "OUTPUT-STREAM-P" "OPEN-STREAM-P" "INTERACTIVE-STREAM-P"
+    "STREAM-ELEMENT-TYPE" "DOCUMENTATION"
+    "ALLOCATE-INSTANCE" "CHANGE-CLASS" "COMPUTE-APPLICABLE-METHODS"
+    "DESCRIBE-OBJECT" "FIND-METHOD" "FUNCTION-KEYWORDS" "INITIALIZE-INSTANCE"
+    "MAKE-INSTANCE" "MAKE-INSTANCES-OBSOLETE" "NO-APPLICABLE-METHOD"
+    "NO-NEXT-METHOD" "PRINT-OBJECT" "REINITIALIZE-INSTANCE" "SHARED-INITIALIZE"
+    "SLOT-BOUNDP" "SLOT-EXISTS-P" "SLOT-MAKUNBOUND" "SLOT-MISSING" "SLOT-UNBOUND"
+    "UPDATE-INSTANCE-FOR-DIFFERENT-CLASS" "UPDATE-INSTANCE-FOR-REDEFINED-CLASS"
+    ;; condition readers
+    "ARITHMETIC-ERROR-OPERANDS" "ARITHMETIC-ERROR-OPERATION" "CELL-ERROR-NAME"
+    "FILE-ERROR-PATHNAME" "PACKAGE-ERROR-PACKAGE" "PRINT-NOT-READABLE-OBJECT"
+    "SIMPLE-CONDITION-FORMAT-ARGUMENTS" "SIMPLE-CONDITION-FORMAT-CONTROL"
+    "STREAM-ERROR-STREAM" "TYPE-ERROR-DATUM" "TYPE-ERROR-EXPECTED-TYPE"
+    "UNBOUND-SLOT-INSTANCE"
+    ;; classes, which are types host PCL defines (src/code/cross-pcl.lisp)
+    "STANDARD-OBJECT" "GENERIC-FUNCTION" "STANDARD-GENERIC-FUNCTION" "METHOD"
+    "STANDARD-METHOD" "METHOD-COMBINATION" "CLASS" "BUILT-IN-CLASS" "STANDARD-CLASS"
+    "STRUCTURE-CLASS"))
+(setq *shadows* (append *shadows* *pcl-shadows*))
+
 ;;; A symbol in the "dual personality" list refers to the symbol in CL unless
 ;;; package-prefixed with SB-XC:.  The main reason for not putting these
 ;;; in the *shadows* list is that it's not worth trying to handle, or inefficient
@@ -316,7 +355,7 @@
     ;; removing that to add to the externals, each time shrinking the hashset
     ;; of internals back to nothing. Is there way to not do that?
     (export (intern name package-name) package-name))
-  (dolist (name '("DEFMACRO" "DEFSTRUCT" "DEFTYPE"
+  (dolist (name '("DEFMACRO" "DEFSTRUCT" "DEFTYPE" "DEFINE-CONDITION"
                   "MAKE-ARRAY"
                   "SIMPLE-VECTOR"
                   "TYPEP"

@@ -38,12 +38,13 @@
     global-makunbound-method)
   #'equal)
 
+#+sb-xc-host ; (the meta-braid's boot: genesis writes it)
 (define-load-time-global *sgf-wrapper*
   (!boot-make-wrapper (!early-class-size 'standard-generic-function)
                       'standard-generic-function
                       sb-kernel::funinstance-layout-bitmap))
 
-
+
 (defun allocate-standard-instance (wrapper)
   (let* ((instance (%new-instance wrapper (1+ sb-vm:instance-data-start)))
          (slots (make-array (layout-length wrapper) :initial-element +slot-unbound+)))
@@ -63,6 +64,7 @@
                            ~S has not been set.~@:>"
           :format-arguments (list ,fin)))
 
+#-sb-xc-host ; (host PCL's: src/cold/host-pcl.lisp)
 (defun allocate-standard-funcallable-instance (wrapper name)
   (declare (layout wrapper))
   (declare (ignore name))
@@ -111,9 +113,7 @@
             custom-slots)))
 
 
-;;;; BOOTSTRAP-META-BRAID
-;;;;
-;;;; This function builds the base metabraid from the early class definitions.
+;;;; wrappers' slot lists
 
 (defmacro wrapper-info (x) `(sb-kernel::layout-%info ,x))
 (declaim (inline wrapper-slot-list))
@@ -126,6 +126,10 @@
   (aver (listp (wrapper-info wrapper)))
   (setf (wrapper-info wrapper) newval))
 
+;;; The meta-braid: host PCL's (src/cold/host-pcl.lisp), whose classes
+;;; genesis writes
+#+sb-xc-host
+(progn
 (macrolet
     ((with-initial-classes-and-wrappers ((&rest classes) &body body)
        `(let* ((*create-classes-from-internal-structure-definitions-p* nil)
@@ -341,7 +345,8 @@
   ;; In the second pass, we initialize the class objects.
   (let ((class-eq-wrapper (!bootstrap-get-slot 'standard-class (find-class 'class-eq-specializer) 'wrapper)))
     (dolist (e *built-in-classes*)
-      (destructuring-bind (name supers subs cpl prototype) e
+      (destructuring-bind (name supers subs cpl prototype-form) e
+        (declare (ignore prototype-form))
         (let* ((class (find-class name))
                (lclass (find-classoid name))
                (wrapper (classoid-layout lclass)))
@@ -351,7 +356,9 @@
                                        name class-eq-wrapper nil
                                        supers subs
                                        (cons name cpl)
-                                       wrapper prototype))))))
+                                       wrapper
+                                       ;; the target's (!FINISH-GENESIS-BRAID)
+                                       +slot-unbound+)))))))
 
 ;;; I have no idea why we care so much about being able to create an instance
 ;;; of STRUCTURE-OBJECT, when (almost) no other structure class in the system
@@ -360,11 +367,14 @@
 ;;; (ALLOCATE-INSTANCE (FIND-CLASS 'HASH-TABLE)).
 ;;; Anyway, see below in !BOOTSTRAP-INITIALIZE-CLASS where we refer to
 ;;; the name of this seemingly useless constructor function.
+#-sb-xc-host ; (host PCL's: src/cold/host-pcl.lisp)
 (defun |STRUCTURE-OBJECT class constructor| ()
   (sb-kernel:%make-structure-instance
    #.(sb-kernel:find-defstruct-description 'structure-object)
    nil))
 
+#+sb-xc-host
+(progn
 ;;; Initialize a class metaobject.
 (defun !bootstrap-initialize-class
        (metaclass-name class name
@@ -445,10 +455,10 @@
          (set-slot 'defstruct-constructor constructor-sym)
          (set-slot 'from-defclass-p t)
          (set-slot 'plist nil)
-         (set-slot 'prototype (funcall constructor-sym))))
+         (set-slot 'prototype nil)))    ; CLASS-PROTOTYPE makes it
       (condition-class
        (aver (not proto-p))
-       (set-slot 'prototype (make-condition name)))
+       (set-slot 'prototype nil))
       (t
        (aver proto-p)
        (unless (eq name 't) (set-slot 'prototype proto))))
@@ -504,7 +514,8 @@
                  (eq slot-name 'slots) effective-p)
         (setq *the-eslotd-funcallable-standard-class-slots* slotd))
       slotd)))
-
+)
+
 ;;;; from slots-boot.lisp
 
 (defun make-optimized-std-reader-method-function
@@ -513,7 +524,7 @@
    (etypecase location
      (fixnum
       (if fsc-p
-          (lambda (instance)
+          (template-lambda (reader :fsc) (location slot-name) (instance)
             (check-obsolete-instance instance)
             (let ((value (clos-slots-ref (fsc-instance-slots instance)
                                          location)))
@@ -521,7 +532,7 @@
                   (values
                    (slot-unbound (class-of instance) instance slot-name))
                   value)))
-          (lambda (instance)
+          (template-lambda (reader :std) (location slot-name) (instance)
             (check-obsolete-instance instance)
             (let ((value (clos-slots-ref (std-instance-slots instance)
                                          location)))
@@ -530,14 +541,14 @@
                    (slot-unbound (class-of instance) instance slot-name))
                   value)))))
      (cons
-      (lambda (instance)
+      (template-lambda (reader :cell) (location slot-name) (instance)
         (check-obsolete-instance instance)
         (let ((value (cdr location)))
           (if (unbound-marker-p value)
               (values (slot-unbound (class-of instance) instance slot-name))
               value))))
      (null
-      (lambda (instance)
+      (template-lambda (reader :none) (slotd) (instance)
         (declare (ignore instance))
         (instance-structure-protocol-error slotd 'slot-value-using-class))))
    `(reader ,slot-name)))
@@ -553,41 +564,41 @@
                        (fixnum
                         (if fsc-p
                             (if safe-p
-                                (lambda (nv instance)
+                                (template-lambda (writer :fsc-checked) (location) (nv instance)
                                   (setf (clos-slots-ref (fsc-instance-slots instance)
                                                         location)
                                         nv))
-                                (lambda (nv instance)
+                                (template-lambda (writer :fsc) (location) (nv instance)
                                   (check-obsolete-instance instance)
                                   (setf (clos-slots-ref (fsc-instance-slots instance)
                                                         location)
                                         nv)))
                             (if safe-p
-                                (lambda (nv instance)
+                                (template-lambda (writer :std-checked) (location) (nv instance)
                                   (setf (clos-slots-ref (std-instance-slots instance)
                                                         location)
                                         nv))
-                                (lambda (nv instance)
+                                (template-lambda (writer :std) (location) (nv instance)
                                   (check-obsolete-instance instance)
                                   (setf (clos-slots-ref (std-instance-slots instance)
                                                         location)
                                         nv)))))
                        (cons
                         (if safe-p
-                            (lambda (nv instance)
+                            (template-lambda (writer :cell-checked) (location) (nv instance)
                               (declare (ignore instance))
                               (setf (cdr location) nv))
-                            (lambda (nv instance)
+                            (template-lambda (writer :cell) (location) (nv instance)
                               (check-obsolete-instance instance)
                               (setf (cdr location) nv))))
                        (null
-                        (lambda (nv instance)
+                        (template-lambda (writer :none) (slotd) (nv instance)
                           (declare (ignore nv instance))
                           (instance-structure-protocol-error
                            slotd
                            '(setf slot-value-using-class))))))
          (checking-fun (when safe-p
-                         (lambda (new-value instance)
+                         (template-lambda (writer :checking) (orig-wrapper info slot-name writer-fun) (new-value instance)
                            ;; If we have a TYPE-CHECK-FUNCTION, call it.
                            (let* (;; Note that the class of INSTANCE here is not
                                   ;; neccessarily the SLOT-DEFINITION-CLASS of
@@ -617,19 +628,19 @@
   (set-fun-name
    (etypecase location
      (fixnum (if fsc-p
-                 (lambda (instance)
+                 (template-lambda (boundp :fsc) (location) (instance)
                    (check-obsolete-instance instance)
                    (not (unbound-marker-p (clos-slots-ref (fsc-instance-slots instance)
                                                           location))))
-                 (lambda (instance)
+                 (template-lambda (boundp :std) (location) (instance)
                    (check-obsolete-instance instance)
                    (not (unbound-marker-p (clos-slots-ref (std-instance-slots instance)
                                                           location))))))
-     (cons (lambda (instance)
+     (cons (template-lambda (boundp :cell) (location) (instance)
              (check-obsolete-instance instance)
              (not (unbound-marker-p (cdr location)))))
      (null
-      (lambda (instance)
+      (template-lambda (boundp :none) (slotd) (instance)
         (declare (ignore instance))
         (instance-structure-protocol-error slotd 'slot-boundp-using-class))))
    `(boundp ,slot-name)))
@@ -639,22 +650,22 @@
   (set-fun-name
    (etypecase location
      (fixnum (if fsc-p
-                 (lambda (instance)
+                 (template-lambda (makunbound :fsc) (location) (instance)
                    (check-obsolete-instance instance)
                    (setf (clos-slots-ref (fsc-instance-slots instance) location)
                          +slot-unbound+)
                    instance)
-                 (lambda (instance)
+                 (template-lambda (makunbound :std) (location) (instance)
                    (check-obsolete-instance instance)
                    (setf (clos-slots-ref (std-instance-slots instance) location)
                          +slot-unbound+)
                    instance)))
-     (cons (lambda (instance)
+     (cons (template-lambda (makunbound :cell) (location) (instance)
              (check-obsolete-instance instance)
              (setf (cdr location) +slot-unbound+)
              instance))
      (null
-      (lambda (instance)
+      (template-lambda (makunbound :none) (slotd) (instance)
         (declare (ignore instance))
         (instance-structure-protocol-error slotd 'slot-makunbound-using-class))))
    `(makunbound ,slot-name)))
@@ -717,7 +728,7 @@
 
 (defun find-slot-cell (wrapper slot-name)
   (declare (symbol slot-name))
-  (declare (optimize (sb-c:insert-array-bounds-checks 0)))
+  #-sb-xc-host (declare (optimize (sb-c:insert-array-bounds-checks 0)))
   (let* ((vector (layout-slot-table wrapper))
          (modulus (truly-the index (svref vector 0)))
          (index (rem (symbol-hash slot-name) modulus))
@@ -747,7 +758,7 @@
          (vector (make-array n :initial-element nil)))
     (flet ((add-to-vector (name slot)
              (declare (symbol name)
-                      (optimize (sb-c:insert-array-bounds-checks 0)))
+                      #-sb-xc-host (optimize (sb-c:insert-array-bounds-checks 0)))
              (let ((index (rem (symbol-hash name) n)))
                (setf (svref vector index)
                      (acons name
@@ -762,11 +773,11 @@
                                         (early-slot-definition-info slot)
                                         (slot-definition-info slot))))
                             (svref vector index))))))
-      (if (eq 'complete **boot-state**)
-          (dolist (slot slots)
-            (add-to-vector (slot-definition-name slot) slot))
-          (dolist (slot slots)
-            (add-to-vector (early-slot-definition-name slot) slot))))
+      (dolist (slot slots)
+        (add-to-vector (if bootstrap
+                           (early-slot-definition-name slot)
+                           (slot-definition-name slot))
+                       slot)))
     ;; The VECTOR as computed above implements a hash table with chaining.
     ;; Rather than store chains using cons cells, chains can be stored in the
     ;; vector itself at the end, with the table entry pointing to another
@@ -802,5 +813,25 @@
 
 ;;;; initialize the initial class hierarchy
 
+;;; Genesis writes what PCL built on the host (src/cold/host-pcl.lisp).
+;;; The entries of its tables (DEFINE-COLD-INIT-GLOBAL): (name key value ...)s
+(define-load-time-global *!genesis-table-entries* nil)
+;;; ... and the names of its generic functions
+(define-load-time-global *!genesis-generic-functions* nil)
+;;; Toplevel forms of PCL proper, as compiled for a dumped braid
+;;; (!XC-DEFINITION, src/cold/host-pcl-dispatch.lisp): the host ran them.
+(defun !host-form (function) (declare (ignore function)))
+
+;;; The function of a funcallable instance before it has one of its own (the
+;;; host calls this; genesis writes the closure)
+(defun !unset-funcallable-instance-function (fin)
+  (template-lambda (unset-funcallable-instance-function) (fin) (&rest args)
+    (declare (ignore args))
+    (error-no-implementation-function fin)))
+
+;;;; initialize the initial class hierarchy
+
+#+sb-xc-host ; (the target's is genesis's: src/cold/host-pcl.lisp)
+(progn
 (!bootstrap-meta-braid)
-(!bootstrap-built-in-classes)
+(!bootstrap-built-in-classes))

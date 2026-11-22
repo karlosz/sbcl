@@ -98,20 +98,6 @@
   ;; flushed in some circumstances.
   (flushable nil :type list))
 
-#+sb-devel
-(defprinter (lexenv)
-  vars
-  blocks
-  tags
-  (type-restrictions :test type-restrictions)
-  (lambda :test lambda)
-  (cleanup :test cleanup)
-  (handled-conditions :test handled-conditions)
-  (disabled-package-locks :test disabled-package-locks)
-  (%policy :test %policy)
-  (user-data :test user-data)
-  (flushable :test flushable))
-
 #+sb-eval
 (defstruct (sb-eval::eval-lexenv
             (:include lexenv)
@@ -138,10 +124,20 @@
 ;;; to be taken as a null lexical environment.
 ;;; Of course this is a mostly pointless "idiom" because NIL *is*
 ;;; an environment, as far as most environment inquiry functions care.
+;;; An environment of the host's, whose macros and declarations are the
+;;; host's: PCL's code that the host's PCL runs is given those
+;;; (src/cold/host-pcl.lisp).  The cross-compiler's operators on
+;;; environments (MACROEXPAND, CONSTANTP, the code walker, ...) do the host's.
+#+sb-xc-host
+(progn
+  (defun host-environment-p (env) (and env (not (typep env 'lexenv))))
+  (defun host-constant-form-value (form env) (cl:eval (cl:macroexpand form env))))
+
 (defun coerce-to-lexenv (x)
   (etypecase x
     (null (make-null-lexenv))
     (lexenv x)
+    #+sb-xc-host ((satisfies host-environment-p) x)
     #+(and sb-fasteval (not sb-xc-host))
     (sb-interpreter:basic-env (sb-interpreter:lexenv-from-env x))))
 

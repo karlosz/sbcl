@@ -52,3 +52,23 @@
     (dolist (stems-list target-2-stems-lists)
       (dolist (stem stems-list)
         (read-file stem)))))
+
+;;; The target's macros don't take it for the cross-compiler.
+(with-test (:name (:chill :definitions) :fails-on :sparc)
+  (assert (member :sb-xc *features*))
+  (assert
+   (equal
+    (funcall
+     (checked-compile
+      '(lambda ()
+        (define-condition chilled-condition (error) ((a :initform 1 :reader chilled-a))
+          (:report "chilled"))
+        (defclass chilled-class () ((b :initform 2 :reader chilled-b)))
+        (defgeneric chilled (x) (:method ((x integer)) 'integer))
+        (defmethod chilled ((x string)) 'string)
+        (let ((c (make-condition 'chilled-condition)))
+          (list (funcall 'chilled-a c) (princ-to-string c)
+                (funcall 'chilled-b (make-instance 'chilled-class))
+                (funcall 'chilled 1) (funcall 'chilled ""))))
+      :allow-style-warnings t))
+    '(1 "chilled" 2 integer string))))

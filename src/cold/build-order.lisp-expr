@@ -90,6 +90,7 @@
 
  ("src/code/cross-byte"  :c-headers :not-target)
  ("src/code/cross-misc"  :c-headers :not-target)
+ ("src/code/cross-pcl"   :c-headers :not-target)
  ("src/code/cross-char"  :c-headers :not-target)
  ("src/code/cross-io"    :not-target)
  ("src/code/cross-condition" :not-target)
@@ -152,7 +153,6 @@
  ("src/pcl/slot-name")
 
  ("src/code/early-classoid" :c-headers)
- ("src/code/initial-method" :not-host)
 
  ("src/compiler/generic/pinned-objects" :not-host)
  ("src/compiler/generic/layout-ids" :c-headers)
@@ -334,6 +334,7 @@
  ("src/code/alloc"           :not-host) ; for ALLOCATE-SYSTEM-MEMORY in make-buffer
  ("src/code/fd-stream"       :not-host)
  ("src/code/target-char"     :not-host)
+ ("src/pcl/gray-streams-class" :not-host)
  ("src/code/stream"          :not-host)
  ("src/code/load")
  ("src/code/deadline"  :not-host)
@@ -595,13 +596,17 @@
  ;;; bootstrap things like classes at the same time as the rest of the
  ;;; type system.
  ("src/pcl/walk")
- ("src/pcl/low" :not-host)
- ("src/pcl/macros" :not-host)
- ("src/pcl/ecd" :not-host)
- ("src/pcl/compiler-support" :not-host)
- ("src/pcl/defs" :not-host)
- ("src/pcl/wrapper" :not-host)
- ("src/pcl/class-init" :not-host)
+ ("src/pcl/low")
+ ("src/pcl/macros")
+ ("src/pcl/defclass")
+ ("src/pcl/ecd" :not-target)
+ ("src/pcl/compiler-support")
+ ("src/pcl/defs")
+ ("src/pcl/wrapper")
+ ("src/cold/host-pcl" :not-target)
+ ("src/cold/host-pcl-dispatch" :not-target)
+ ("src/cold/host-pcl-dump" :not-target)
+ ("src/pcl/class-init")
 
  ("src/code/cold-init" :not-host) ; needs (SETF EXTERN-ALIEN) macroexpansion
 
@@ -611,8 +616,6 @@
  ("src/code/setf")
  ("src/code/macros")
  ("src/code/loop")
- ("src/pcl/defclass")
- ("src/code/early-defmethod")
 
  ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
  ;; other target-code-building stuff which can't be processed until
@@ -621,12 +624,46 @@
  ("src/code/format") ; needs SB-XC:DEFMACRO
  ("src/code/target-format" :not-host)
 
- ("src/code/late-globaldb" :not-host))
+ ("src/code/late-globaldb" :not-host)
+
+ ;; CLOS, derived from the PCL reference implementation
+ ;;
+ ;; This PCL build order is based on a particular
+ ;; (arbitrary) linearization of the declared build
+ ;; order dependencies from the old PCL defsys.lisp
+ ;; dependency database.
+ ("src/pcl/fngen")
+ ("src/pcl/cache")
+ ("src/pcl/dlisp")
+ ("src/pcl/dlisp2")
+ ("src/pcl/boot")
+ ("src/pcl/vector")
+ ("src/pcl/slots-boot")
+ ("src/pcl/combin")
+ ("src/pcl/dfun")
+ ("src/pcl/ctor")
+ ("src/pcl/braid")
+ ("src/pcl/dlisp3")
+ ("src/pcl/generic-functions")
+ ("src/pcl/slots")
+ ("src/pcl/init")
+ ("src/pcl/std-class")
+ ("src/pcl/cpl")
+ ("src/pcl/fsc")
+ ("src/pcl/methods")
+ ("src/pcl/defcombin")
+ ("src/pcl/fixup")
+ ("src/pcl/call-next-method" :not-host)
+ ("src/pcl/env" :not-host)
+ ("src/pcl/documentation" :not-host)
+ ("src/pcl/print-object" :not-host)
+ ("src/pcl/gray-streams" :not-host)
+ ("src/pcl/sequence" :not-host)
+ ("src/pcl/host-pcl-objects" :not-host))
 
 ;;; make-target-2 build steps
 (("src/code/room" ; for MAP-ALLOCATED-OBJECTS
   #+x86-64 "src/code/text-space" ; needs src/code/room
-  "src/code/warm-error"
  #+(and sb-futex (or arm64 x86-64)) "src/code/rwlock"
   "src/code/icf"
   "src/code/defpackage")
@@ -665,55 +702,11 @@
  #+sb-devel
  ("src/code/cold-init-helper-macros")
 
- ;; CLOS, derived from the PCL reference implementation
- ;;
- ;; This PCL build order is based on a particular
- ;; (arbitrary) linearization of the declared build
- ;; order dependencies from the old PCL defsys.lisp
- ;; dependency database.
- ("src/pcl/fngen"
-  "src/pcl/cache"
-  "src/pcl/dlisp"
-  "src/pcl/dlisp2"
-  "src/pcl/boot"
-  "src/pcl/vector"
-  "src/pcl/slots-boot"
-  "src/pcl/combin"
-  "src/pcl/dfun"
-  "src/pcl/ctor"
-  "src/pcl/braid"
-  "src/pcl/dlisp3"
-  "src/pcl/generic-functions"
-  "src/pcl/slots"
-  "src/pcl/init"
-  "src/pcl/std-class"
-  "src/pcl/cpl"
-  "src/pcl/fsc"
-  "src/pcl/methods"
-  "src/pcl/fixup"
-  "src/pcl/call-next-method"
-  "src/pcl/defcombin"
-  "src/pcl/env"
-  "src/pcl/documentation"
-  "src/pcl/print-object"
-  "src/pcl/precom1"
-  "src/pcl/precom2"
-  "src/code/ntrace")
+ ("src/code/ntrace")
 
   #+sb-eval ("src/code/full-eval")
 
  ("src/code/setf-funs"
-  ;; miscellaneous functionality which depends on CLOS
-  "src/code/late-condition"
-
-  ;; CLOS-level support for the Gray OO streams
-  ;; extension (which is also supported by various
-  ;; lower-level hooks elsewhere in the code)
-  "src/pcl/gray-streams-class"
-  "src/pcl/gray-streams"
-
-  ;; CLOS-level support for User-extensible sequences.
-  "src/pcl/sequence"
 
   ;; other functionality not needed for cold init, moved
   ;; to warm init to reduce peak memory requirement in

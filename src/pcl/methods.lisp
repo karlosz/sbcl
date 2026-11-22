@@ -230,7 +230,7 @@
       (errorp (error "No generic function named ~S." name))
       (t nil))))
 
-(defun real-add-named-method (generic-function-name qualifiers
+(defun add-named-method (generic-function-name qualifiers
                               specializers lambda-list &rest other-initargs)
   (let* ((existing-gf (find-generic-function generic-function-name nil))
          (generic-function
@@ -368,7 +368,6 @@
 
 (defmethod generic-function-argument-precedence-order
     ((gf standard-generic-function))
-  (aver (eq **boot-state** 'complete))
   (loop with arg-info = (gf-arg-info gf)
         with lambda-list = (arg-info-lambda-list arg-info)
         for argument-position in (arg-info-precedence arg-info)
@@ -380,6 +379,8 @@
 (defmethod gf-fast-method-function-p ((gf standard-generic-function))
   (gf-info-fast-mf-p (slot-value gf 'arg-info)))
 
+#-sb-xc-host ; (src/cold/host-pcl.lisp)
+(progn
 (defun add-to-weak-hashset (key set)
   (hashset-insert-if-absent set key #'identity)) ; implicitly locks
 (defun remove-from-weak-hashset (key set)
@@ -388,6 +389,7 @@
 (defun weak-hashset-memberp (key set)
   (with-system-mutex ((hashset-mutex set))
     (hashset-find set key)))
+)
 
 (defmethod initialize-instance :after ((gf standard-generic-function)
                                        &key (lambda-list nil lambda-list-p)
@@ -526,7 +528,8 @@
            ;; don't, however this branch should never be reached because the
            ;; info only stores :GENERIC-FUNCTION when methods are loaded.
            ;; Maybe AVER that it does not happen?
-           (sb-c::ftype-from-definition name)))))
+           #+sb-xc-host (specifier-type 'function) ; (the default's, which has no definition)
+           #-sb-xc-host (sb-c::ftype-from-definition name)))))
 
 (defun real-add-method (generic-function method &optional skip-dfun-update-p)
   (flet ((similar-lambda-lists-p (old-method new-lambda-list)
@@ -633,7 +636,8 @@
           (error c)))))
   generic-function)
 
-(defun real-remove-method (generic-function method)
+(defmethod remove-method
+    ((generic-function standard-generic-function) (method method))
   (when (eq generic-function (method-generic-function method))
     (flush-effective-method-cache generic-function)
     (let ((lock (gf-lock generic-function)))
@@ -696,6 +700,9 @@
         (when (memq ic cpl2)
           (return-from superclasses-compatible-p nil))))))
 
+
+#+sb-xc-host ; (fixup.lisp)
+(defun !proclaim-incompatible-classes ()
 (mapc
  #'!proclaim-incompatible-superclasses
  '(;; superclass class
@@ -714,8 +721,8 @@
    (list vector)                        ; direct subclasses of sequence
    (cons null)                          ; direct subclasses of list
    (string bit-vector)                  ; direct subclasses of vector
-   ))
-
+   )))
+
 (defmethod same-specializer-p ((specl1 specializer) (specl2 specializer))
   (eql specl1 specl2))
 
@@ -793,7 +800,7 @@
     (method-plist-value (car methods) :constant-value)))
 
 (defun default-secondary-dispatch-function (generic-function)
-  (lambda (&rest args)
+  (template-lambda (default-secondary-dispatch) (generic-function) (&rest args)
     (let ((methods (compute-applicable-methods generic-function args)))
       (if methods
           (let ((emf (get-effective-method-function generic-function
@@ -804,7 +811,9 @@
 (define-load-time-global *std-cam-methods* nil)
 
 (defun compute-applicable-methods-emf (generic-function)
-  (if (eq **boot-state** 'complete)
+  ;; Without methods (yet), COMPUTE-APPLICABLE-METHODS can only be the
+  ;; standard one.
+  (if (generic-function-methods (fdefinition 'compute-applicable-methods))
       (let* ((cam (fdefinition 'compute-applicable-methods))
              (cam-methods (compute-applicable-methods-using-types
                            cam (list `(eql ,generic-function) t))))
@@ -851,12 +860,11 @@
   (update-gf-simple-accessor-type gf))
 
 (defun update-c-a-m-gf-info (gf)
-  (unless (early-gf-p gf)
-    (multiple-value-bind (c-a-m-emf std-p)
-        (compute-applicable-methods-emf gf)
-      (let ((arg-info (gf-arg-info gf)))
-        (setf (gf-info-static-c-a-m-emf arg-info) c-a-m-emf)
-        (setf (gf-info-c-a-m-emf-std-p arg-info) std-p)))))
+  (multiple-value-bind (c-a-m-emf std-p)
+      (compute-applicable-methods-emf gf)
+    (let ((arg-info (gf-arg-info gf)))
+      (setf (gf-info-static-c-a-m-emf arg-info) c-a-m-emf)
+      (setf (gf-info-c-a-m-emf-std-p arg-info) std-p))))
 
 (defun update-gf-simple-accessor-type (gf)
   (let ((arg-info (gf-arg-info gf)))
@@ -1593,20 +1601,20 @@
         (aver (null dfun-state)))
       (typecase dfun-state
         (null
-         (when (eq gf (load-time-value #'compute-applicable-methods t))
+         (when (eq gf #'compute-applicable-methods)
            (update-all-c-a-m-gf-info gf))
-         (cond ((eq gf (load-time-value #'slot-value-using-class t))
+         (cond ((eq gf #'slot-value-using-class)
                 (update-slot-value-gf-info gf 'reader)
-                #'slot-value-using-class-dfun)
-               ((eq gf (load-time-value #'(setf slot-value-using-class) t))
+                (!global-function slot-value-using-class-dfun))
+               ((eq gf #'(setf slot-value-using-class))
                 (update-slot-value-gf-info gf 'writer)
-                #'setf-slot-value-using-class-dfun)
-               ((eq gf (load-time-value #'slot-boundp-using-class t))
+                (!global-function setf-slot-value-using-class-dfun))
+               ((eq gf #'slot-boundp-using-class)
                 (update-slot-value-gf-info gf 'boundp)
-                #'slot-boundp-using-class-dfun)
-               ((eq gf (load-time-value #'slot-makunbound-using-class t))
+                (!global-function slot-boundp-using-class-dfun))
+               ((eq gf #'slot-makunbound-using-class)
                 (update-slot-value-gf-info gf 'makunbound)
-                #'slot-makunbound-using-class-dfun)
+                (!global-function slot-makunbound-using-class-dfun))
                ;; KLUDGE: PRINT-OBJECT is not a special-case in the sense
                ;; of having a desperately special discriminating function.
                ;; However, it is important that the machinery for printing
@@ -1624,13 +1632,11 @@
                          (multiple-value-bind (dfun cache info)
                              (make-caching-dfun gf (copy-cache initial-print-object-cache))
                            (set-dfun gf dfun cache info)))
-                        ;; the relevant PRINT-OBJECT methods get defined
-                        ;; late, by delayed DEFMETHOD.  We mustn't cache
-                        ;; the effective method for our classes earlier
-                        ;; than the relevant PRINT-OBJECT methods are
-                        ;; defined...
-                        ((boundp '*!delayed-defmethod-args*)
-                         (make-initial-dfun gf))
+                        ;; the relevant PRINT-OBJECT methods are made as
+                        ;; the build compiles their files: the cache of
+                        ;; them is the target's
+                        #+sb-xc-host
+                        (t (make-initial-dfun gf))
                         (t (multiple-value-bind (dfun cache info)
                                (make-final-dfun-internal
                                 gf
@@ -1640,8 +1646,10 @@
                                           sb-kernel::alien-stack-exhausted
                                           sb-kernel::heap-exhausted-error
                                           restart)))
+                             ;; (a final dfun with few methods may have no
+                             ;; cache: one without is not remembered)
                              (setq initial-print-object-cache cache)
-                             (set-dfun gf dfun (copy-cache cache) info))))))
+                             (set-dfun gf dfun (and cache (copy-cache cache)) info))))))
                ((gf-precompute-dfun-and-emf-p (slot-value gf 'arg-info))
                 (make-final-dfun gf))
                (t
@@ -1693,9 +1701,7 @@
 
 (defmethod function-keywords ((method standard-method))
   (multiple-value-bind (llks nreq nopt keywords)
-      (analyze-lambda-list (if (consp method)
-                               (early-method-lambda-list method)
-                               (method-lambda-list method)))
+      (analyze-lambda-list (method-lambda-list method))
     (declare (ignore nreq nopt))
     (values keywords (ll-kwds-allowp llks))))
 
@@ -1720,7 +1726,7 @@
            (canonize (k)
              (multiple-value-bind (kw var)
                  (parse-key-arg-spec k)
-               (if (and (eql (symbol-package kw) *keyword-package*)
+               (if (and (eql (cl:symbol-package kw) *keyword-package*)
                         (string= kw var))
                    var
                    (list (list kw var))))))
@@ -1748,7 +1754,7 @@
   (flet ((canonize (k)
            (multiple-value-bind (kw var)
                (parse-key-arg-spec k)
-             (if (and (eql (symbol-package kw) *keyword-package*)
+             (if (and (eql (cl:symbol-package kw) *keyword-package*)
                       (string= kw var))
                  var
                  (list (list kw var))))))
