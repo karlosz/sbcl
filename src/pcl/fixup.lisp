@@ -23,75 +23,52 @@
 
 (in-package "SB-PCL")
 
-(!fix-early-generic-functions)
+;;; Genesis writes these (bridge-dump.lisp): the entries of hash tables made
+;;; on the host, ((name key value ...) ...), and the generic functions.
+(define-load-time-global *!genesis-table-entries* nil)
+(define-load-time-global *!genesis-generic-functions* nil)
 
-(fmakunbound 'ensure-accessor)
-(defun ensure-accessor (fun-name) ; Make FUN-NAME exist as a GF if it doesn't
-  (destructuring-bind (slot-name method) (cddr fun-name)
-    (let ((reader-specializers (load-time-value (list (find-class 'slot-object)) t))
-          (writer-specializers (load-time-value (list (find-class 't)
-                                                      (find-class 'slot-object)) t))
-          (fallback-reader-specializers
-            (load-time-value (list (find-class 't)) t))
-          (fallback-writer-specializers
-            (load-time-value (list (find-class 't) (find-class 't)) t)))
-      (multiple-value-bind (lambda-list specializers method-class initargs doc
-                            fallback-initargs
-                            fallback-specializers)
-          (ecase method
-            (reader
-             (values '(object) reader-specializers 'global-reader-method
-                     (make-std-reader-method-function 'slot-object slot-name)
-                     "automatically-generated reader method"
-                     (make-fallback-reader-method-function slot-name)
-                     fallback-reader-specializers))
-            (writer
-             (values '(new-value object) writer-specializers
-                     'global-writer-method
-                     (make-std-writer-method-function 'slot-object slot-name)
-                     "automatically-generated writer method"
-                     (make-fallback-writer-method-function slot-name)
-                     fallback-writer-specializers))
-            (boundp
-             (values '(object) reader-specializers 'global-boundp-method
-                     (make-std-boundp-method-function 'slot-object slot-name)
-                     "automatically-generated boundp method"
-                     (make-fallback-boundp-method-function slot-name)
-                     fallback-reader-specializers))
-            (makunbound
-             (values '(object) reader-specializers 'global-makunbound-method
-                     (make-std-makunbound-method-function 'slot-object slot-name)
-                     "automatically-generated makunbound method"
-                     (make-fallback-makunbound-method-function slot-name)
-                     fallback-reader-specializers)))
-        (let ((gf (ensure-generic-function fun-name :lambda-list lambda-list)))
-          (add-method gf (make-a-method method-class ()
-                                        lambda-list fallback-specializers
-                                        fallback-initargs doc :slot-name slot-name))
-          (add-method gf (make-a-method method-class ()
-                                        lambda-list specializers
-                                        initargs doc :slot-name slot-name)))))))
-
-(dolist (gf-name *!temporary-ensure-accessor-functions*)
-  ; (format t "~&Genericizing ~S~%" gf-name)
-  (fmakunbound gf-name)
-  (ensure-accessor gf-name))
-
-(setq sb-kernel::*defstruct-hooks* '(ensure-defstruct-class))
-(compute-standard-slot-locations)
-(dolist (s '(condition function structure-object))
-  (sb-kernel::do-subclassoids ((k v) (find-classoid s))
-    (declare (ignore v))
-    (find-class (classoid-name k))))
-(setq **boot-state** 'complete)
-
-;;; CLASS-PROTOTYPE for FUNCTION should not use ALLOCATE-INSTANCE.
-;;;
-(let ((class (find-class 'function)))
-  (setf (slot-value class 'prototype) #'identity))
+;;; What genesis can't write, after cold init's top level forms
+(defun !finish-genesis-braid ()
+  (loop for (name . entries) in (shiftf *!genesis-table-entries* nil)
+        do (loop for (key value) on entries by #'cddr
+                 do (setf (gethash key (symbol-value name)) value)))
+  (macrolet ((prototypes ()
+               `(list ,@(loop for (name . options) in sb-kernel::*builtin-classoids*
+                              when (typep (find-class name) 'built-in-class)
+                                collect `(cons ',name ,(getf options :prototype-form))))))
+    (loop for (name . prototype) in (prototypes)
+          do (setf (slot-value (find-class name) 'prototype) prototype)))
+  ;; slot mappers, as when PCL makes a class
+  (dolist (s '(function structure-object))
+    (sb-kernel::do-subclassoids ((classoid layout) (find-classoid s))
+      (when (structure-class-p (find-class (classoid-name classoid)))
+        (sb-kernel::install-struct-slot-mapper layout))))
+  ;; FTYPEs don't hold for generic functions (NOTE-GF-SIGNATURE).
+  (dolist (name (shiftf *!genesis-generic-functions* nil))
+    (setf (info :function :type name) :generic-function
+          (info :function :where-from name) :defined-method)
+    (let* ((gf (fdefinition name))
+           (mc (generic-function-method-combination gf)))
+      (unless (method-combination-%generic-functions mc)
+        (setf (slot-value mc '%generic-functions) (make-gf-hashset)))
+      (add-to-weak-hashset gf (method-combination-%generic-functions mc))
+      ;; DEFMETHODs' function names, as INITIALIZE-METHOD-FUNCTION gives them
+      (dolist (method (generic-function-methods gf))
+        (unless (standard-accessor-method-p method)
+          (let ((spec (make-method-spec gf (method-qualifiers method)
+                                        (method-specializers method))))
+            (set-fun-name (method-function method) spec)
+            (set-fun-name (safe-method-fast-function method)
+                          `(fast-method ,@(cdr spec))))))
+      ;; Drop cold init's cache (MAKE-COLD-INIT-DFUN).  PCL's own functions
+      ;; have their final dfuns.
+      (unless (gf-precompute-dfun-and-emf-p (gf-arg-info gf))
+        (update-dfun gf)))))
 
 ;;; consistency check: all our standard SLOT-VALUE-USING-CLASS methods are available
-;;; and distinct from each other.
+;;; and distinct from each other.  (On the host they are made as their file
+;;; is cross-compiled.)
 (let (set)
   (dolist (type '(reader writer boundp makunbound))
     (dolist (fun '(standard-svuc-method structure-svuc-method condition-svuc-method))
@@ -143,11 +120,3 @@
 
 (in-package "SB-KERNEL")
 (defun slot-object-p (x) (typep x '(or structure-object standard-object condition)))
-
-(flet ((set-predicate (classoid-name pred)
-         (let ((c (find-classoid classoid-name)))
-           (%instance-set c (get-dsd-index built-in-classoid predicate)
-                 pred))))
-  (set-predicate 't #'constantly-t)
-  (set-predicate 'random-class #'constantly-nil)
-  (set-predicate 'sb-pcl::slot-object #'slot-object-p))

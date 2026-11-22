@@ -69,9 +69,7 @@
 #-sb-xc-host (declaim (global *!initial-layouts*))
 
 ;;; a table mapping class names to layouts for classes we have
-;;; referenced but not yet loaded. This is initialized from an alist
-;;; created by genesis describing the layouts that genesis created at
-;;; cold-load time.
+;;; referenced but not yet loaded.
 (define-load-time-global *forward-referenced-layouts*
     ;; FIXME: why is the test EQUAL and not EQ? Aren't the keys all symbols?
     (make-hash-table :test 'equal))
@@ -84,9 +82,9 @@
    (let ((expected (hash-layout-name (car x)))
          (actual (layout-clos-hash (cdr x))))
      (unless (= actual expected) (bug "XC layout hash calculation failed")))
-   (setf (gethash (car x) *forward-referenced-layouts*) (cdr x))))
+   (dovector (super (layout-inherits (cdr x)))
+     (add-subclassoid (layout-classoid super) (layout-classoid (cdr x)) (cdr x)))))
 
-#-sb-xc-host
 (define-load-time-global **world-lock** nil) ; the PCL world, that is
 #-sb-xc-host
 (!cold-init-forms
@@ -100,10 +98,16 @@
 
 #+sb-xc-host
 (progn
-(defun make-layout (hash classoid &rest keys)
-  (apply #'host-make-layout
-         (cdr (assq (classoid-name classoid) *popular-structure-types*))
-         hash classoid :allow-other-keys t keys))
+(defun make-layout (hash classoid &rest keys &key (flags 0) bitmap &allow-other-keys)
+  (let* ((pcl (standard-classoid-p classoid))
+         (layout (apply #'host-make-layout
+                        (cdr (assq (classoid-name classoid) *popular-structure-types*))
+                        (if pcl (hash-layout-name (classoid-name classoid)) hash)
+                        classoid :allow-other-keys t keys)))
+    (when pcl ; (others compute them)
+      (setf (layout-%flags layout) flags
+            (layout-%bitmap layout) bitmap))
+    layout))
 ;; The target reconstructs layouts using FOP-LAYOUT but the host uses MAKE-LOAD-FORM.
 (defmethod cl:make-load-form ((layout layout) &optional env)
   (declare (ignore env))
@@ -245,8 +249,7 @@ between the ~A definition and the ~A definition"
                        (ensure-gethash name table new-layout))))))
          (classoid
            (or (find-classoid name nil) (layout-classoid existing-layout))))
-    (cond ((or (eq (layout-invalid existing-layout) :uninitialized)
-               (not *type-system-initialized*))
+    (cond ((eq (layout-invalid existing-layout) :uninitialized)
            (setf (layout-classoid existing-layout) classoid))
           ;; There was an old layout already initialized with old
           ;; information, and we'll now check that old information
@@ -380,6 +383,13 @@ between the ~A definition and the ~A definition"
       ;; probably that calling REGISTER-LAYOUT more than once for the
       ;; same LAYOUT is almost certainly a programmer error.
       (aver (not (eq classoid-layout layout)))
+
+      #+sb-xc-host
+      (when (and classoid-layout (standard-classoid-p classoid))
+        (when invalidate
+          (setf (layout-invalid classoid-layout) t))
+        (setf (classoid-layout classoid) layout)
+        (return-from register-layout (values)))
 
       ;; Figure out what classes are affected by the change, and issue
       ;; appropriate warnings and invalidations.
@@ -633,25 +643,11 @@ between the ~A definition and the ~A definition"
     (with-world-lock ()
         (let ((cell (find-classoid-cell name :create t)))
           (ecase (info :type :kind name)
-            ((nil))
-            (:forthcoming-defclass-type
-             ;; FIXME: Currently, nothing needs to be done in this case.
-             ;; Later, when PCL is integrated tighter into SBCL, this
-             ;; might need more work.
-             nil)
+            ((nil :forthcoming-defclass-type))
             (:instance
              (aver cell)
              (let ((old-value (classoid-cell-classoid cell)))
                (aver old-value)
-               ;; KLUDGE: The reason these clauses aren't directly
-               ;; parallel is that we need to use the internal
-               ;; CLASSOID structure ourselves, because we don't
-               ;; have CLASSes to work with until PCL is built. In
-               ;; the host, CLASSes have an approximately
-               ;; one-to-one correspondence with the target
-               ;; CLASSOIDs (as well as with the target CLASSes,
-               ;; modulo potential differences with respect to
-               ;; conditions).
                #+sb-xc-host
                (let ((old (cl:class-of old-value))
                      (new (cl:class-of new-value)))
@@ -1011,31 +1007,9 @@ between the ~A definition and the ~A definition"
 ;;;
 ;;; :DIRECT-SUPERCLASSES (default to head of CPL)
 ;;;     List of the direct superclasses of this class.
-;;;
-;;; NB: not to be confused with SB-PCL::*BUILT-IN-CLASSES*
-;;; (note the difference in spelling, to help keep things unconfusing)
 #+sb-xc-host
 (defvar *builtin-classoids*
-  ;; This variable holds data expressed as conses, some of which are "similar" (in
-  ;; this case, EQUAL) to each other, but not EQL to each other at read-time.
-  ;; Host compilers can differ in how they treat "similar" data on
-  ;; file-compilation; they are entitled to coalesce data to be EQL.  Differences
-  ;; in those host choices then manifest (cosmetically) in target data, where the
-  ;; resulting value of *BUILTIN-CLASSOIDS* at cold-load time differs in its
-  ;; structure between e.g. SBCL and CCL hosts.
-  ;;
-  ;; To avoid this difference, we postprocess the data structure to
-  ;; convert all similar data within it to be EQL, at which point the
-  ;; host compiler no longer has choices: EQL data must remain EQL
-  ;; after file-compilation.
-  ;;
-  ;; FIXME: it might be nice if our cross-compile backquote reader
-  ;; did hash-consing for us automatically.  Without thinking too
-  ;; hard about it, though, it might need to be sufficiently smart
-  ;; to be able to handle nested backquotations and/or
-  ;; backquotations within unquotations.
-  (hash-cons
-   `((t :state :read-only :translation t)
+  `((t :state :read-only :translation t)
      (character :codes (,sb-vm:character-widetag)
                 :translation (character-set)
                 :prototype-form (code-char 42))
@@ -1312,113 +1286,77 @@ between the ~A definition and the ~A definition"
                 :predicate ,(symbolicate (sb-vm:saetp-primitive-type-name x) "-P")
                 :prototype-form
                 (logically-readonlyize
-                 (make-array 0 :element-type ',(sb-vm:saetp-specifier x))))))))
-
-(eval-when (#-sb-xc-host :compile-toplevel)
-  (defun compute-builtin-classoids ()
-    (mapcar (lambda (x)
-              (let* ((name (car x))
-                     (classoid (find-classoid name))
-                     (translation (built-in-classoid-translation classoid))
-                     (predicate
-                       (if (member name '(t random-class))
-                           'error
-                           (or (getf (cdr x) :predicate)
-                               (sb-c::backend-type-predicate translation)))))
-                (assert predicate nil "~a" name)
-                ;; destructuring-bind will see the first :translation
-                ;; keyword; we don't need to delete the other one.
-                (list* name :predicate predicate :translation translation (cdr x))))
-            *builtin-classoids*)))
-
-#-sb-xc-host
-(define-load-time-global *builtin-classoids* nil)
-#-sb-xc-host
-(!cold-init-forms
- (setq *builtin-classoids* '#.(compute-builtin-classoids)))
+                 (make-array 0 :element-type ',(sb-vm:saetp-specifier x)))))))
 
 ;;; See also src/code/type-init.lisp where we finish setting up the
 ;;; translations for built-in types.
-(!cold-init-forms
- (dolist (x *builtin-classoids*)
-   #-sb-xc-host (/show0 "at head of loop over *BUILTIN-CLASSOIDS*")
-   (destructuring-bind
-       (name &key
-               (translation nil trans-p)
-               predicate
-               inherits
-               codes
-               state
-               depth
-               (length 0)
-               prototype-form
-               (hierarchical-p t) ; might be modified below
-               (direct-superclasses (if inherits
-                                        (list (car inherits))
-                                        '(t))))
-       x
-     (declare (ignorable codes state translation trans-p predicate))
-     ;; instance metatypes and T don't need a prototype, everything else does
-     (unless (or prototype-form depth (eq name 't))
-       (error "Missing prototype in ~S" x))
-     (let* ((pred-fn (if (fboundp predicate) (symbol-function predicate) #'error))
-            (inherits-list (if (eq name t)
-                               ()
-                               (cons t (reverse inherits))))
-            (classoid
-              (acond #-sb-xc-host ; genesis dumps some classoid literals
-                     ((find-classoid name nil)
-                      (%instance-set it (get-dsd-index built-in-classoid predicate)
-                                     pred-fn)
-                      ;; Unseal it so that REGISTER-LAYOUT doesn't warn
-                      (setf (classoid-state it) nil)
-                      it)
-                     (t
-                      (setf (classoid-cell-classoid
-                             (find-classoid-cell name :create t))
-                            (!make-built-in-classoid
-                             :%bits (classoid-bits name)
-                             :name name
-                             :translation #+sb-xc-host (if trans-p :initializing nil)
-                                          #-sb-xc-host translation
-                             :allow-other-keys t :predicate pred-fn
-                             :direct-superclasses
-                             (if (eq name t)
-                                 nil
-                                 (mapcar #'find-classoid
-                                         direct-superclasses))))))))
-       (setf (info :type :kind name) :primitive)
-       #+sb-xc-host
-       (unless trans-p
-         (setf (info :type :builtin name) classoid))
-       #-sb-xc-host (setf (info :type :builtin name) (or translation classoid))
-       (let* ((inherits-vector
-                (map 'simple-vector
-                     (lambda (x)
-                       (let ((super-layout
-                               (classoid-layout (find-classoid x))))
-                         (when (minusp (layout-depthoid super-layout))
-                           (setf hierarchical-p nil))
-                         super-layout))
-                     inherits-list))
-              (depthoid (if hierarchical-p
-                            (or depth (length inherits-vector))
-                            -1)))
-         (register-layout (load-layout name
-                                       depthoid
-                                       inherits-vector
-                                       length
-                                       +layout-all-tagged+
-                                       0) ; flags
-                          :invalidate nil)))))
- (/show0 "done with loop over *!BUILTIN-CLASSOIDS*"))
+#+sb-xc-host
+(dolist (x *builtin-classoids*)
+  (destructuring-bind
+      (name &key
+              (translation nil trans-p)
+              predicate
+              inherits
+              codes
+              state
+              depth
+              (length 0)
+              prototype-form
+              (hierarchical-p t) ; might be modified below
+              (direct-superclasses (if inherits
+                                       (list (car inherits))
+                                       '(t))))
+      x
+    (declare (ignore codes state translation))
+    ;; instance metatypes and T don't need a prototype, everything else does
+    (unless (or prototype-form depth (eq name 't))
+      (error "Missing prototype in ~S" x))
+    (let* ((pred-fn (if (fboundp predicate) (symbol-function predicate) #'error))
+           (inherits-list (if (eq name t)
+                              ()
+                              (cons t (reverse inherits))))
+           (classoid
+             (setf (classoid-cell-classoid
+                    (find-classoid-cell name :create t))
+                   (!make-built-in-classoid
+                    :%bits (classoid-bits name)
+                    :name name
+                    :translation (if trans-p :initializing nil)
+                    :allow-other-keys t :predicate pred-fn
+                    :direct-superclasses
+                    (if (eq name t)
+                        nil
+                        (mapcar #'find-classoid
+                                direct-superclasses))))))
+      (setf (info :type :kind name) :primitive)
+      (unless trans-p
+        (setf (info :type :builtin name) classoid))
+      (let* ((inherits-vector
+               (map 'simple-vector
+                    (lambda (x)
+                      (let ((super-layout
+                              (classoid-layout (find-classoid x))))
+                        (when (minusp (layout-depthoid super-layout))
+                          (setf hierarchical-p nil))
+                        super-layout))
+                    inherits-list))
+             (depthoid (if hierarchical-p
+                           (or depth (length inherits-vector))
+                           -1)))
+        (register-layout (load-layout name
+                                      depthoid
+                                      inherits-vector
+                                      length
+                                      +layout-all-tagged+
+                                      0) ; flags
+                         :invalidate nil)))))
 
 ;;; Now that we have set up the class hierarchy, seal the sealed
 ;;; classes. This must be done after the subclasses have been set up.
-(!cold-init-forms
-  (dolist (x *builtin-classoids*)
-    (destructuring-bind (name &key (state :sealed) &allow-other-keys) x
-      (setf (classoid-state (find-classoid name)) state))))
+#+sb-xc-host
+(dolist (x *builtin-classoids*)
+  (destructuring-bind (name &key (state :sealed) &allow-other-keys) x
+    (setf (classoid-state (find-classoid name)) state)))
 
 ;;;; class definition/redefinition
 
@@ -1457,22 +1395,25 @@ between the ~A definition and the ~A definition"
         (remove-subclassoid classoid (layout-classoid super)))))
   (values))
 
-;;;; cold loading initializations
-
-;;; FIXME: It would be good to arrange for this to be called when the
-;;; cross-compiler is being built, not just when the target Lisp is
-;;; being cold loaded. Perhaps this could be moved to its own file
-;;; late in the build-order.lisp-expr sequence, and be put in
-;;; !COLD-INIT-FORMS there?
-(defun !class-finalize ()
-  (dohash ((name layout) *forward-referenced-layouts*)
-    (let ((class (find-classoid name nil)))
-      (cond ((not class)
-             (error "How is there no classoid for ~S ?" name))
-            ((eq (classoid-layout class) layout)
-             (remhash name *forward-referenced-layouts*))
-            (t
-             (error "Something strange with forward layout for ~S:~%  ~S"
-                    name layout))))))
-
 (!defun-from-collected-cold-init-forms !classes-cold-init)
+
+;;; Create #<SB-KERNEL::CONDITION-CLASSOID CONDITION>
+;;; so that we can successfully parse the type specifier
+;;; CONDITION-DESIGNATOR-HEAD which expands to
+;;; (or format-control symbol condition sb-pcl::condition-class).
+;;; Compiling any ERROR or WARN call eagerly looks up and re-parses
+;;; the global ftype, and we don't want to see unknown types.
+#+sb-xc-host
+(let* ((name 'condition)
+       (classoid (make-condition-classoid :name name))
+       (cell (make-classoid-cell name classoid))
+       (layout (make-layout (hash-layout-name name)
+                             classoid
+                             :depthoid 1
+                             :inherits (vector (find-layout 't))
+                             :length (+ sb-vm:instance-data-start 1)
+                             :flags +condition-layout-flag+
+                             :invalid nil)))
+  (setf (classoid-layout classoid) layout
+        (info :type :classoid-cell name) cell
+        (info :type :kind name) :instance))

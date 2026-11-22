@@ -30,8 +30,8 @@ if [ -n "$SBCL_HOST_LOCATION" ]; then
     rsync -a "$SBCL_HOST_LOCATION/output/" output/
 fi
 
-# Do warm init stuff, e.g. building and loading CLOS, and stuff which
-# can't be done until CLOS is running.
+# Do warm init stuff, e.g. building and loading DESCRIBE and most of the
+# external formats.
 #
 # Note that it's normal for the newborn system to think rather hard at
 # the beginning of this process (e.g. using nearly 100Mb of virtual memory

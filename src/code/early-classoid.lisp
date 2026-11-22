@@ -298,7 +298,8 @@
 ;;;   * ID-WORDn are optimizations for TYPEP.
 ;;; So none of those really make sense on the host.
 ;;; Also, we eschew the packed representation of length+depthoid+flags.
-;;; FLAGS are computed on demand, and not stored.
+;;; FLAGS are computed on demand, and not stored, except for the host braid's
+;;; layouts, which store their flags, bitmaps, slot tables and LAYOUT-%INFO.
 #+sb-xc-host
 (progn
   (defstruct (layout (:constructor host-make-layout
@@ -318,11 +319,15 @@
     (inherits #() :type simple-vector)
     (depthoid -1 :type layout-depthoid)
     (length 0 :type layout-length)
-    (%info nil :type (or null defstruct-description)))
+    (%info nil)
+    (%flags 0 :type word)
+    (%bitmap nil :type (or null integer))
+    (slot-table #(1 nil) :type simple-vector))
   (defun make-temporary-layout (clos-hash classoid inherits)
     (host-make-layout nil clos-hash classoid :inherits inherits :invalid nil))
   (defun layout-flags (layout)
-    (declare (type layout layout))
+    (declare (type layout layout)
+             (notinline layout-info))
     (let ((mapping `((structure-object  ,+structure-layout-flag+)
                      (standard-object   ,+pcl-object-layout-flag+)
                      (pathname          ,+pathname-layout-flag+)
@@ -331,11 +336,11 @@
                      (string-stream     ,+string-stream-layout-flag+)
                      (stream            ,+stream-layout-flag+)
                      (sequence          ,+sequence-layout-flag+)))
-          (flags 0))
+          (flags (layout-%flags layout)))
       (dolist (x (cons layout (coerce (layout-inherits layout) 'list)))
         (let ((cell (assoc (layout-classoid-name x) mapping)))
           (when cell (setq flags (logior flags (second cell))))))
-      (let ((dd (layout-%info layout)))
+      (let ((dd (layout-info layout)))
         (when (or (logtest flags (logior +pathname-layout-flag+ +condition-layout-flag+))
                   (and (logtest flags +structure-layout-flag+)
                        dd
@@ -349,8 +354,12 @@
                     '(sb-pcl::ctor sb-pcl::%method-function))
         (setf flags (logior flags +strictly-boxed-flag+)))
       flags))
+  (defun (setf layout-flags) (new-value layout)
+    (setf (layout-%flags layout) new-value))
   (defun layout-bitmap (layout)
-    (acond ((layout-%info layout) (dd-bitmap it))
+    (declare (notinline layout-info))
+    (acond ((layout-%bitmap layout))
+           ((layout-info layout) (dd-bitmap it))
            ;; Give T a 0 bitmap. It's arbitrary, but when we need some layout
            ;; that has this bitmap we can use the layout of T.
            ((eq layout (find-layout t)) 0)
@@ -361,6 +370,13 @@
            (t
             +layout-all-tagged+)))
   (defun %layout-bitmap (layout) (layout-bitmap layout))
+  ;; the host braid's
+  (defun set-layout-inherits (layout inherits structurep this-id)
+    (declare (ignore structurep this-id))
+    (setf (layout-inherits layout) inherits))
+  (defun %raw-instance-set/signed-word (layout index value) ; the bitmap
+    (declare (ignore index))
+    (setf (layout-%bitmap layout) value))
 ) ; end PROGN #+sb-xc-host
 
 (defun equalp-err (a b)
@@ -459,29 +475,28 @@
   (translation nil :type (or null ctype (member :initializing)))
   (predicate (missing-arg) :type (sfunction (t) boolean) :read-only t))
 
+;;; What MAKE-CONDITION needs of a condition class's slot: where its value
+;;; goes (a class slot's cell, an instance slot's name), its initargs, and
+;;; its default's function, if any
+(defstruct (condition-slot (:constructor make-condition-slot (place initargs default))
+                           (:copier nil) (:predicate nil))
+  (place nil :type (or cons symbol) :read-only t)
+  (initargs nil :type list :read-only t)
+  (default nil :type (or function null) :read-only t))
+
 (defstruct (condition-classoid (:include classoid)
                                 (:constructor !alloc-condition-classoid (%bits name))
                                 (:copier nil))
-  ;; list of CONDITION-SLOT structures for the direct slots of this
-  ;; class
-  (slots nil :type list)
-  ;; list of CONDITION-SLOT structures for all of the effective class
-  ;; slots of this class
-  (class-slots nil :type list)
   ;; report function or NIL
   (report nil :type (or function null))
-  ;; list of specifications of the form
-  ;;
-  ;;   (INITARG INITFORM THUNK)
-  ;;
-  ;; where THUNK, when called without arguments, returns the value for
-  ;; INITARG.
-  (direct-default-initargs () :type list)
   ;; class precedence list as a list of CLASS objects, with all
   ;; non-CONDITION classes removed
   (cpl () :type list)
+  ;; list of CONDITION-SLOT structures for all of the effective class
+  ;; slots of this class
+  (class-slots nil :type list)
   ;; a list of all the effective instance allocation slots of this
-  ;; class that have a non-constant initform or default-initarg.
+  ;; class that have an initform or default-initarg.
   ;; Values for these slots must be computed in the dynamic
   ;; environment of MAKE-CONDITION.
   (hairy-slots nil :type list))

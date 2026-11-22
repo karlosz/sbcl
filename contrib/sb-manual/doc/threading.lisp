@@ -64,11 +64,11 @@
 
 (defsection @threading/error-conditions (:title "Threading Error Conditions")
   (sb-thread:thread-error condition)
-  (sb-thread:thread-error-thread function)
+  (sb-thread:thread-error-thread generic-function)
   (sb-thread:symbol-value-in-thread-error condition)
   (sb-thread:interrupt-thread-error condition)
   (sb-thread:join-thread-error condition)
-  (sb-thread:join-thread-problem function))
+  (sb-thread:join-thread-problem generic-function))
 
 (defsection @special-variables-in-threads
     (:title "Special Variables in Threads")
@@ -142,7 +142,7 @@
   (sb-thread:grab-mutex function)
   (sb-thread:release-mutex function)
   (sb-thread:thread-deadlock condition)
-  (sb-thread:thread-deadlock-cycle function))
+  (sb-thread:thread-deadlock-cycle generic-function))
 
 (defsection @semaphores (:title "Semaphores")
   "Semaphores are among other things useful for keeping track of a

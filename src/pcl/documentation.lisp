@@ -154,7 +154,6 @@
 (defgeneric documentation (object doc-type)
   (:argument-precedence-order doc-type object))
 
-(fmakunbound '(setf documentation))
 (defgeneric (setf documentation) (new-value object doc-type)
   (:argument-precedence-order doc-type object new-value))
 
@@ -227,6 +226,8 @@
 
 ;;; functions, macros, and special forms
 
+;;; (Not a local function of the methods, whose DEFMETHODs must be top
+;;; level forms: braid.lisp)
 (defun maybe-function-documentation (name)
   (cond
     ((not (legal-fun-name-p name))
@@ -486,11 +487,6 @@ Value of +SLOT-UNBOUND+ is unspecified, and should not be relied to be
 of any particular type, but it is guaranteed to be suitable for EQ
 comparison.")
 
-(!install-cross-compiled-methods 'documentation)
-(!install-cross-compiled-methods '(setf documentation))
-
-(dolist (args (prog1 (nreverse *!docstrings*) (makunbound '*!docstrings*)))
-  (apply #'(setf documentation) args))
 
 
 ;;;; We NORMALIZE-SBCL-DOCSTRINGs at run-time to support interactive

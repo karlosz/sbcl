@@ -23,9 +23,8 @@
 
 (in-package "SB-PCL")
 
-;;; Rather than compiling the constructors here, just tickle the range
-;;; of shapes defined above, leaving the generation of the
-;;; constructors to precompile-dfun-constructors.
+;;; The host makes the dfun constructors of these shapes
+;;; (GET-DFUN-CONSTRUCTOR), and genesis writes them.
 (let ((checking-or-caching-list
         '((t nil (class) nil)
           (t nil (class class) nil)

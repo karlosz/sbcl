@@ -1,8 +1,8 @@
 ;;;; stuff which is not specific to any particular build phase, but
 ;;;; used by most of them
 ;;;;
-;;;; Note: It's specifically not used when bootstrapping PCL, because
-;;;; we do SAVE-LISP after that, and we don't want to save extraneous
+;;;; Note: It's specifically not used in the warm build, because we do
+;;;; SAVE-LISP after that, and we don't want to save extraneous
 ;;;; bootstrapping machinery into the frozen image which will
 ;;;; subsequently be used as the mother of all Lisp sessions.
 

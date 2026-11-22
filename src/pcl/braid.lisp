@@ -31,337 +31,210 @@
 
 (in-package "SB-PCL")
 
-(defun !bootstrap-accessor-definitions (early-p)
-  (let ((*early-p* early-p))
+(defun make-class-symbol (class-name)
+  (pcl-symbolicate "*THE-CLASS-" class-name "*"))
+
+(defconstant-eqx +standard-method-class-names+
+  '(standard-method standard-reader-method
+    standard-writer-method
+    global-reader-method global-writer-method
+    global-boundp-method
+    global-makunbound-method)
+  #'equal)
+
+;;; (SETF FIND-CLASS) reads a class's slots.
+(defun allocate-class (name metaclass-name)
+  (let ((class (allocate-standard-instance (find-layout metaclass-name))))
+    (!bootstrap-set-slot metaclass-name class 'direct-subclasses nil)
+    (setf (classoid-cell-pcl-class (find-classoid-cell name :create t)) class)))
+
+(defun !bootstrap-meta-braid ()
+  (flet ((slotd-reader (slot-name)
+           (lambda (slotd)
+             (!bootstrap-get-slot 'standard-effective-slot-definition slotd slot-name))))
     (dolist (definition *!early-class-definitions*)
-      (let ((name (ecd-class-name definition))
-            (meta (ecd-metaclass definition)))
-        (unless (or (eq meta 'built-in-class) (eq meta 'system-class))
-          (let ((direct-slots  (ecd-canonical-slots definition)))
-            (dolist (slotd direct-slots)
-              (let ((slot-name (getf slotd :name))
-                    (readers (getf slotd :readers))
-                    (writers (getf slotd :writers)))
-                (!bootstrap-accessor-definitions1
-                 name slot-name readers writers
-                 (ecd-source-location definition))))))))))
+      (allocate-class (ecd-class-name definition) (ecd-metaclass definition)))
+    (dolist (definition *!early-class-definitions*)
+      (let* ((name (ecd-class-name definition))
+             (meta (ecd-metaclass definition))
+             (cpl (!early-collect-cpl name))
+             (slots (!early-collect-slots cpl))
+             (class (find-class name))
+             (wrapper (find-layout name)))
+        (set (make-class-symbol name) class)
+        (dolist (slot slots)
+          (unless (eq (getf slot :allocation :instance) :instance)
+            (error "Slot allocation ~S is not supported in bootstrap."
+                   (getf slot :allocation))))
+        (let ((proto (when (memq meta '(system-class slot-class))
+                       (case name ; (CLASS-PROTOTYPE makes the others)
+                         ((t) +slot-unbound+)
+                         (function (!global-function identity))
+                         (sequence #())
+                         (t (allocate-standard-instance wrapper)))))
+              (slots (loop for slot in slots
+                           for index from 0
+                           collect (!bootstrap-make-slot-definition class slot index))))
+          (setf (layout-slot-table wrapper)
+                (make-slot-table class slots (slotd-reader 'name)
+                                 (slotd-reader 'location) (slotd-reader 'info)))
+          (when (layout-for-pcl-obj-p wrapper)
+            (setf (wrapper-slot-list wrapper) slots))
+          (apply #'!bootstrap-initialize-class
+                 meta class name (ecd-superclass-names definition)
+                 cpl wrapper proto slots
+                 (ecd-other-initargs definition))))))
 
-(defun !bootstrap-accessor-definition (class-name accessor-name slot-name type source-location)
-  (multiple-value-bind (accessor-class make-method-function arglist specls doc)
-      (ecase type
-        (reader (values 'standard-reader-method
-                        #'make-std-reader-method-function
-                        (list class-name)
-                        (list class-name)
-                        "automatically generated reader method"))
-        (writer (values 'standard-writer-method
-                        #'make-std-writer-method-function
-                        (list 'new-value class-name)
-                        (list t class-name)
-                        "automatically generated writer method")))
-    (let ((gf (ensure-generic-function accessor-name :lambda-list arglist)))
-      (if (find specls (early-gf-methods gf)
-                :key #'early-method-specializers
-                :test 'equal)
-          (unless (assoc accessor-name *!generic-function-fixups*
-                         :test #'equal)
-            (update-dfun gf))
-          (add-method gf
-                      (make-a-method accessor-class
-                                     ()
-                                     arglist specls
-                                     (funcall make-method-function
-                                              class-name slot-name)
-                                     doc
-                                     :slot-name slot-name
-                                     :object-class class-name
-                                     :method-class-function (constantly (find-class accessor-class))
-                                     'source source-location))))))
+  (setq **standard-method-classes** (mapcar #'find-class +standard-method-class-names+)))
 
-(defun !bootstrap-accessor-definitions1
-    (class-name slot-name readers writers source-location)
-  (flet ((do-reader-definition (reader)
-           (!bootstrap-accessor-definition class-name reader slot-name
-                                           'reader source-location))
-         (do-writer-definition (writer)
-           (!bootstrap-accessor-definition class-name writer slot-name
-                                           'writer source-location)))
-    (dolist (reader readers) (do-reader-definition reader))
-    (dolist (writer writers) (do-writer-definition writer))))
-
-(defun eval-form (form)
-  (lambda () (eval form)))
+;;; the classes of the other built-in classoids
+(defun !bootstrap-built-in-classes ()
+  (let ((names (loop for (name) in sb-kernel::*builtin-classoids*
+                     unless (find name *!early-class-definitions* :key #'ecd-class-name)
+                       collect name)))
+    ;; all the classes first, as they refer to each other
+    (dolist (name names)
+      (allocate-class name 'built-in-class))
+    (dolist (name names)
+      (let* ((classoid (find-classoid name))
+             (wrapper (classoid-layout classoid)))
+        (!bootstrap-initialize-class
+         'built-in-class (find-class name) name
+         (mapcar #'classoid-name (classoid-direct-superclasses classoid))
+         (cons name (map 'list #'layout-classoid-name (reverse (layout-inherits wrapper))))
+         wrapper
+         +slot-unbound+                 ; (!FINISH-GENESIS-BRAID)
+         nil)))))
 
-(defun ensure-non-standard-class (name classoid &optional existing-class extra-data)
-  (labels
-      ((ensure (metaclass slots)
-         (let ((supers (mapcar #'classoid-name (classoid-direct-superclasses classoid))))
-           (ensure-class-using-class existing-class name
-                                     :metaclass metaclass :name name
-                                     :direct-superclasses supers
-                                     :direct-slots slots)))
-       (slot-initargs-from-structure-slotd (slotd writer-fn reader-fn)
-         (flet ((name->fun (f) (if (functionp f) f (fdefinition f))))
-           `(:name ,(dsd-name slotd)
-             :defstruct-accessor-symbol ,(dsd-accessor-name slotd)
-             :internal-reader-function ,(name->fun reader-fn)
-             :internal-writer-function ,(name->fun writer-fn)
-             :always-bound-p ,(dsd-always-boundp slotd)
-             :type ,(dsd-type slotd)
-             :initform ,(dsd-default slotd)
-             ;; This is nuts! any DEFAULT might need its lexical environment,
-             ;; yet we EVAL in the null environment.
-             :initfunction ,(eval-form (dsd-default slotd)))))
-       (accessor-closures (dsd dd)
-         (multiple-value-bind (reader-fn writer-fn) (dsd-primitives dsd dd)
-           ;; This is for a structure class that exists only in its compile-time representation.
-           ;; I don't see how these would get called, since you can't make an instance
-           ;; of the structure.
-           (list (lambda (newval object) (funcall writer-fn newval object) newval)
-                 (lambda (object) (funcall reader-fn object)))))
-       (structure-type-slot-description-list (type)
-         (let* ((dd (find-defstruct-description type))
-                (include (dd-include dd))
-                (all-slots (dd-slots dd)))
-           (unless extra-data
-             (acond ((assoc (dd-name dd) sb-kernel::*struct-access-fragments-delayed*)
-                     (let ((fragments (cdr it)))
-                       (dolist (dsd (dd-slots dd))
-                         (push (list dsd (pop fragments) (pop fragments)) extra-data)))
-                     (setq sb-kernel::*struct-access-fragments-delayed*
-                           (delete it sb-kernel::*struct-access-fragments-delayed*)))
-                    (t
-                     (dolist (dsd (dd-slots dd))
-                       (push (cons dsd (accessor-closures dsd dd)) extra-data)))))
-           (multiple-value-bind (super slot-overrides)
-               (if (consp include)
-                   (values (car include) (mapcar #'car (cdr include)))
-                   (values include nil))
-             (let ((included-slots
-                    (when super
-                      (dd-slots (find-defstruct-description super)))))
-               ;; This seems like a very unclear way to do what it's doing, which is
-               ;; collect slots of TYPE that are not in its direct ancestor, *or*
-               ;; which have an altered definition relative to the inherited one.
-               (loop for slot = (pop all-slots)
-                  for included-slot = (pop included-slots)
-                  while slot
-                  when (or (not included-slot)
-                           (member (dsd-name included-slot) slot-overrides :test #'eq))
-                  collect (apply #'slot-initargs-from-structure-slotd
-                                 (assoc slot extra-data)))))))
-       (slot-initargs-from-condition-slot (slot)
-         `(:name ,(condition-slot-name slot)
-           :initargs ,(condition-slot-initargs slot)
-           :readers ,(condition-slot-readers slot)
-           :writers ,(condition-slot-writers slot)
-           ,@(when (condition-slot-initform-p slot)
-               (let ((initform (condition-slot-initform slot))
-                     (initfun (condition-slot-initfunction slot)))
-                 `(:initform ,initform :initfunction ,initfun)))
-           :allocation ,(condition-slot-allocation slot)
-           :documentation ,(condition-slot-documentation slot))))
-    (cond ((structure-type-p name)
-           (ensure 'structure-class (structure-type-slot-description-list name)))
-          ((condition-type-p name)
-           (ensure 'condition-class
-                   (mapcar #'slot-initargs-from-condition-slot
-                           (condition-classoid-slots classoid))))
-          (t
-           (error "~@<~S is not the name of a class.~@:>" name)))))
+;;; Initialize a class metaobject.
+(defun !bootstrap-initialize-class
+       (metaclass-name class name direct-supers cpl wrapper proto slots
+        ;; (the only DEFCLASS option the meta-braid's classes may have)
+        &key direct-default-initargs)
+  (flet ((classes (names) (mapcar #'find-class names))
+         (set-slot (slot-name value)
+           (!bootstrap-set-slot metaclass-name class slot-name value)))
+    (set-slot 'name name)
+    (set-slot 'finalized-p t)
+    (set-slot 'source nil)              ; (NOTE-XC-SOURCE)
+    (set-slot 'safe-p nil)
+    (set-slot '%class-precedence-list (classes cpl))
+    (set-slot 'cpl-available-p t)
+    (set-slot 'incompatible-superclass-list nil)
+    (set-slot 'direct-superclasses (classes direct-supers))
+    (set-slot 'direct-methods (cons nil nil))
+    (set-slot 'wrapper wrapper)
+    (setf (wrapper-class wrapper) class)
+    (set-slot '%documentation nil)
+    (set-slot 'plist (and direct-default-initargs
+                          `(direct-default-initargs ,direct-default-initargs)))
+    (when (memq metaclass-name '(standard-class funcallable-standard-class
+                                 structure-class condition-class
+                                 slot-class))
+      (set-slot 'direct-slots ()) ; (braid-build.lisp makes the standard classes')
+      (set-slot 'slots slots))
 
-(defun ensure-deffoo-class (classoid &optional accessors)
-  (let ((class (classoid-pcl-class classoid)))
-    (cond (class
-           (ensure-non-standard-class (class-name class) classoid class accessors))
-          ((eq 'complete **boot-state**)
-           (ensure-non-standard-class (classoid-name classoid) classoid nil accessors)))))
+    ;; METACLASS-NAME doesn't matter here: every class inherits the slot
+    ;; from class CLASS.
+    (dolist (super (classes direct-supers))
+      (push class (!bootstrap-get-slot metaclass-name super 'direct-subclasses)))
 
-(defun ensure-defstruct-class (classoid)
-  ;; Create an association from the DSD to the reader and writer functions.
-  (let* ((name (classoid-name classoid))
-         (dd (find-defstruct-description name))
-         (fragments sb-kernel::*struct-access-fragments*))
-    (collect ((accessors))
-      (dolist (dsd (dd-slots dd))
-        (accessors (list dsd (pop fragments) (pop fragments))))
-      (ensure-deffoo-class classoid (accessors)))))
+    (set-slot 'prototype proto)
+    (when (eq metaclass-name 'structure-class)
+      (let ((constructor-sym '|STRUCTURE-OBJECT class constructor|))
+        (set-slot 'defstruct-form
+                  `(defstruct (structure-object (:constructor
+                                                 ,constructor-sym)
+                                                (:copier nil))))
+        (set-slot 'defstruct-constructor constructor-sym)
+        (set-slot 'from-defclass-p t)))
+    class))
 
-;;; Prior to the normal (steady-state) defstruct hook getting installed,
-;;; we just accumulate an alist of slot accessor functions keyed by
-;;; the type name. After switching it over, we start calling
-;;; ENSURE-CLASS-USING-CLASS. But that means if PCL isn't ready to
-;;; actually create classes, we can't switch over.  So we refrain
-;;; from installing the DEFSTRUCT-HOOK until there are no more
-;;; defstruct forms to execute within PCL itself.
-(pushnew 'ensure-deffoo-class sb-kernel::*define-condition-hooks*)
-
-(define-load-time-global *simple-stream-root-classoid* :unknown)
+;;; an effective slot definition
+(defun !bootstrap-make-slot-definition (class slot index)
+  (let ((slotd (allocate-standard-instance (find-layout 'standard-effective-slot-definition)))
+        (slot-name (getf slot :name)))
+    (flet ((get-val (name) (getf slot name))
+           (set-val (name val)
+             (!bootstrap-set-slot 'standard-effective-slot-definition slotd name val)))
+      (set-val 'name         slot-name)
+      (set-val 'initform     (get-val :initform))
+      (set-val 'initfunction (get-val :initfunction))
+      (set-val 'initargs     (get-val :initargs))
+      (set-val 'allocation   :instance)
+      (set-val '%type        (or (get-val :type) t))
+      (set-val '%documentation (or (get-val :documentation) ""))
+      (set-val '%class   class)
+      (set-val 'location index)
+      (set-val 'accessor-flags 7)
+      (set-val
+       'info
+       (make-slot-info
+        :reader
+        (make-optimized-std-reader-method-function nil nil slot-name index)
+        :writer
+        (make-optimized-std-writer-method-function nil nil slot-name index)
+        :boundp
+        (make-optimized-std-boundp-method-function nil nil slot-name index)
+        :makunbound
+        (make-optimized-std-makunbound-method-function nil nil slot-name index)))
+      slotd)))
 
-(defun set-bitmap-and-flags (layout &aux (inherits (layout-inherits layout))
-                                         (flags (layout-flags layout)))
-  (when (eq (layout-classoid layout) *simple-stream-root-classoid*)
-    (setq flags (logior flags +simple-stream-layout-flag+)))
-  ;; We decide only at class finalization time whether it is funcallable.
-  ;; Picking the right bitmap could probably be done sooner given the metaclass,
-  ;; but this approach avoids changing how PCL uses MAKE-LAYOUT.
-  ;; FIXME: we should assert that this is not a STRUCTURE-OBJECT,
-  ;; because there must not be additional ID words preceding the bitmap.
-  ;; STANDARD-OBJECT can't generally use a fixed number of ID slots
-  ;; because of arbitrary changes to inheritance being permissible.
-  ;; On the other hand, we do create a new layout for each change
-  ;; to superclasses, so maybe it's possible.
-  (dovector (ancestor inherits)
-    (when (eq ancestor #.(find-layout 'function))
-      (%raw-instance-set/signed-word layout (sb-kernel::type-dd-length layout)
-                                     sb-kernel::funinstance-layout-bitmap))
-    (setq flags (logior (logand (logior +sequence-layout-flag+
-                                        +stream-layout-flag+
-                                        +simple-stream-layout-flag+
-                                        +file-stream-layout-flag+
-                                        +string-stream-layout-flag+)
-                                (layout-flags ancestor))
-                        flags)))
-  (setf (layout-flags layout) flags))
+;;; Each file's definitions, as make-host-2 cross-compiles it.  They must be
+;;; top level forms: elsewhere they would only take effect when the target
+;;; ran them, too late for cold init.
 
-;;; Set the inherits from CPL, and register the layout. This actually
-;;; installs the class in the Lisp type system.
-(defun %update-lisp-class-layout (class wrapper)
-  ;; Protected by **world-lock** in callers.
-  (let ((classoid (layout-classoid wrapper)))
-    (unless (eq (classoid-layout classoid) wrapper)
-      (set-layout-inherits wrapper
-                           (order-layout-inherits
-                            (map 'simple-vector #'class-wrapper
-                                 (reverse (rest (class-precedence-list class)))))
-                           nil 0)
-      (set-bitmap-and-flags wrapper)
-      (register-layout wrapper :invalidate t)
+;;; (its only methods so far)
+(defun xc-set-initial-methods (name)
+  (let ((gf (fdefinition name)))
+    (set-initial-methods (reverse (generic-function-methods gf)) gf)))
 
-      ;; FIXME: I don't think this should be necessary, but without it
-      ;; we are unable to compile (TYPEP foo '<class-name>) in the
-      ;; same file as the class is defined.  If we had environments,
-      ;; then I think the classsoid whould only be associated with the
-      ;; name in that environment...  Alternatively, fix the compiler
-      ;; so that TYPEP foo '<class-name> is slow but compileable.
-      (let ((name (class-name class)))
-        (when (and name (symbolp name) (eq name (classoid-name classoid)))
-          (setf (find-classoid name) classoid))))))
+;;; The host braid evaluates DEFINITION at compile time.  Only the method's
+;;; function is compiled, and genesis finds it by name.
+(defvar *xc-method-function* nil) ; XC-METHOD-FUNCTION's, until taken here
+(defun xc-defmethod-form (definition &aux (fmf (shiftf *xc-method-function* nil)))
+  (aver sb-kernel:*top-level-form-p*)
+  (aver fmf)
+  `(progn (eval-when (:compile-toplevel) ,definition)
+          #',fmf))
+;;; The stand-in for FMF, a method's NAMED-LAMBDA, which XC-DEFMETHOD-FORM compiles
+(defun xc-method-function (fmf)
+  (setq *xc-method-function* (declare-closure-template fmf (second fmf)))
+  `(make-host-function ',(second fmf) nil #'error))
 
-(!bootstrap-accessor-definitions t)
-(!bootstrap-accessor-definitions nil)
+;;; Where a meta-braid class's DEFCLASS is (make-host-1 doesn't know), for
+;;; the class, its direct slots and its accessor methods
+(defun note-xc-source (name)
+  (let ((class (find-class name))
+        (location (sb-c:source-location)))
+    (setf (slot-value class 'source) location)
+    (dolist (slotd (class-direct-slots class))
+      (setf (slot-value slotd 'source) location))
+    (dolist (method (specializer-direct-methods class))
+      (when (and (standard-accessor-method-p method)
+                 (eq (car (last (method-specializers method))) class)) ; (not a writer's T)
+        (setf (slot-value method 'source) location)))))
 
-(loop for (name . x)
-      in (let (classoid-cells)
-           (do-all-symbols (s classoid-cells)
-             (let ((cell (sb-int:info :type :classoid-cell s)))
-               (when cell
-                 (push (cons s cell) classoid-cells)))))
-      do
-  (when (classoid-cell-pcl-class x)
-    (let* ((class (find-class-from-cell name x))
-           (layout (class-wrapper class))
-           (lclass (layout-classoid layout))
-           (lclass-pcl-class (classoid-pcl-class lclass))
-           (olclass (find-classoid name nil)))
-      (if lclass-pcl-class
-          (aver (eq class lclass-pcl-class))
-          (setf (classoid-pcl-class lclass) class))
+;;; Cold init calls generic functions before PCL can handle a cache miss,
+;;; which needs the compiler.  So GF gets a cache filled for each of CLASSES
+;;; that a method applies to, or a dispatch net for EQL specializers, until
+;;; cold init ends (!FINISH-GENESIS-BRAID).
+(defun make-cold-init-dfun (gf classes)
+  (multiple-value-bind (dfun cache info)
+      (if (= (nth-value 3 (get-generic-fun-info gf)) 1)
+          (make-final-caching-dfun
+           gf
+           (loop for class in classes
+                 for cpl = (sb-mop:class-precedence-list class)
+                 when (some (lambda (method)
+                              (every (lambda (specializer) (member specializer cpl))
+                                     (remove *the-class-t* (safe-method-specializers method))))
+                            (safe-generic-function-methods gf))
+                   collect (list class))
+           nil)
+          ;; (DOCUMENTATION, on EQL specializers)
+          (make-dispatch-dfun gf))
+    (update-dfun gf dfun cache info)))
 
-      (%update-lisp-class-layout class layout)
-
-      (cond (olclass
-             (aver (eq lclass olclass)))
-            (t
-             (setf (find-classoid name) lclass))))))
-
-(setq **boot-state** 'braid)
-
-(define-condition effective-method-condition (reference-condition)
-  ((generic-function :initarg :generic-function
-                     :reader effective-method-condition-generic-function)
-   (method :initarg :method :initform nil
-           :reader effective-method-condition-method)
-   (args :initarg :args
-         :reader effective-method-condition-args))
-  (:default-initargs
-   :generic-function (missing-arg)
-   :args (missing-arg)))
-
-(define-condition effective-method-error (error
-                                          effective-method-condition)
-  ((problem :initarg :problem :reader effective-method-error-problem))
-  (:default-initargs :problem (missing-arg))
-  (:report
-   (lambda (condition stream)
-     (format stream "~@<~A for the generic function ~2I~_~S ~I~_when ~
-                     called ~@[from method ~2I~_~S~I~_~]with arguments ~
-                     ~2I~_~S.~:>"
-             (effective-method-error-problem condition)
-             (effective-method-condition-generic-function condition)
-             (effective-method-condition-method condition)
-             (effective-method-condition-args condition)))))
-
-(define-condition no-applicable-method-error (effective-method-error)
-  ()
-  (:default-initargs
-   :problem "There is no applicable method"
-   :references '((:ansi-cl :section (7 6 6)))))
-(defmethod no-applicable-method (generic-function &rest args)
-  (error 'no-applicable-method-error
-         :generic-function generic-function
-         :args args))
-
-(define-condition no-next-method-error (effective-method-error)
-  ()
-  (:default-initargs
-   :problem "There is no next method"
-   :references '((:ansi-cl :section (7 6 6 2)))))
-(defmethod no-next-method ((generic-function standard-generic-function)
-                           (method standard-method) &rest args)
-  (error 'no-next-method-error
-         :generic-function generic-function
-         :method method
-         :args args))
-
-;;; An extension to the ANSI standard: in the presence of e.g. a
-;;; :BEFORE method, it would seem that going through
-;;; NO-APPLICABLE-METHOD is prohibited, as in fact there is an
-;;; applicable method.  -- CSR, 2002-11-15
-(define-condition no-primary-method-error (effective-method-error)
-  ()
-  (:default-initargs
-   :problem "There is no primary method"
-   :references '((:ansi-cl :section (7 6 6 2)))))
-(defmethod no-primary-method (generic-function &rest args)
-  (error 'no-primary-method-error
-         :generic-function generic-function
-         :args args))
-
-;; FIXME shouldn't this specialize on STANDARD-METHOD-COMBINATION?
-(defmethod invalid-qualifiers ((gf generic-function)
-                               combin
-                               method)
-  (let* ((qualifiers (method-qualifiers method))
-         (qualifier (first qualifiers))
-         (type-name (method-combination-type-name combin))
-         (why (cond
-                ((cdr qualifiers)
-                 "has too many qualifiers")
-                (t
-                 (aver (not (standard-method-combination-qualifier-p
-                             qualifier)))
-                 "has an invalid qualifier"))))
-    (invalid-method-error
-     method
-     "~@<The method ~S on ~S ~A.~
-      ~@:_~@:_~
-      ~@(~A~) method combination requires all methods to have one of ~
-      the single qualifiers ~{~S~#[~; and ~:;, ~]~} or to have no ~
-      qualifier at all.~@:>"
-     method gf why type-name +standard-method-combination-qualifiers+)))
-
-(defmethod compute-primary-methods ((gf generic-function)
-                                    combin
-                                    applicable-methods)
-  applicable-methods)
+(!bootstrap-meta-braid)
+(!bootstrap-built-in-classes)

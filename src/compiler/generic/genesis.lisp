@@ -315,7 +315,7 @@
   (+ (gspace-byte-address gspace)
      (ash (gspace-free-word-index gspace) sb-vm:word-shift)))
 
-(cl:defmethod print-object ((gspace gspace) stream)
+(defmethod print-object ((gspace gspace) stream)
   (print-unreadable-object (gspace stream :type t)
     (format stream "@#x~X ~S" (gspace-byte-address gspace) (gspace-name gspace))))
 
@@ -1259,7 +1259,7 @@ core and return a descriptor to it."
 #+linkage-space
 (progn
 (defvar *fname-table*
-  (make-array 6000 :initial-element 0 :fill-pointer 1 :adjustable nil))
+  (make-array 6000 :initial-element 0 :fill-pointer 1 :adjustable t))
 
 (defun coerce-to-cold-fname (fname)
   (cond ((symbolp fname) (cold-intern fname))
@@ -1404,7 +1404,9 @@ core and return a descriptor to it."
                                         (cold-layout-descriptor it))
                                       (make-fixnum-descriptor 0))
                                   (cold-layout-gspace)))
-         (this-id (sb-kernel::choose-layout-id name (logtest flags +condition-layout-flag+)))
+         ;; (none for a PCL class's)
+         (this-id (unless (logtest flags +pcl-object-layout-flag+)
+                    (sb-kernel::choose-layout-id name (logtest flags +condition-layout-flag+))))
          (hash (make-fixnum-descriptor (sb-impl::hash-layout-name name))))
 
     (let ((proxy (%make-cold-layout :id this-id
@@ -1508,6 +1510,9 @@ core and return a descriptor to it."
   (cond
     ((null obj) *nil-descriptor*)
     ((gethash obj *host->cold-ctype*))
+    ((classoid-p obj)
+     (setf (gethash obj *host->cold-ctype*)
+           (cold-classoid (classoid-name obj) (type-of obj))))
     ((listp obj)
      (if (and (proper-list-p obj) (every #'sb-kernel:ctype-p obj))
          ;; Be sure to preserving shared substructure.
@@ -1515,28 +1520,7 @@ core and return a descriptor to it."
          (setf (gethash obj *host->cold-ctype*) (list-to-core (mapcar #'ctype-to-core obj)))
          (host-constant-to-core obj))) ; numeric bound, array dimension, etc
     (t
-     (when (classoid-p obj) (aver (not (sb-kernel::undefined-classoid-p obj))))
      (let* ((host-type (type-of obj))
-            ;; Precompute a list of slots that should be initialized to a
-            ;; trivially dumpable constant in lieu of whatever complicated
-            ;; substructure it currently holds.
-            (overrides
-             (typecase obj
-               (classoid
-                (let ((slots-to-omit
-                       `(;; :predicate will be patched in during cold init.
-                         (,(dsd-index-cached 'built-in-classoid 'sb-kernel::predicate) .
-                          ,(make-random-descriptor sb-vm:unbound-marker-widetag))
-                         (,(dsd-index-cached 'classoid 'sb-kernel::subclasses) . nil)
-                         ;; Even though (gethash (classoid-name obj) *cold-layouts*) may exist,
-                         ;; we nonetheless must set LAYOUT to NIL or else warm build fails
-                         ;; in the twisty maze of class initializations.
-                         (,(dsd-index-cached 'classoid 'layout) . nil))))
-                  (if (typep obj 'built-in-classoid)
-                      slots-to-omit
-                      ;; :predicate is not a slot. Don't mess up the object
-                      ;; by omitting a slot at the same index as it.
-                      (cdr slots-to-omit))))))
             (dd-slots (type-dd-slots-or-lose host-type))
             ;; ASSUMPTION: all slots consume 1 storage word
             (dd-len (+ sb-vm:instance-data-start (length dd-slots)))
@@ -1546,28 +1530,22 @@ core and return a descriptor to it."
        (do ((index sb-vm:instance-data-start (1+ index)))
            ((= index dd-len) result)
          (let* ((dsd (find index dd-slots :key #'dsd-index))
-                (override (assq index overrides))
                 (reader (dsd-accessor-name dsd)))
            (ecase (dsd-raw-type dsd)
              ((t)
               (write-wordindexed
                result
                (+ sb-vm:instance-slots-offset index)
-               (if override
-                   (or (cdr override) *nil-descriptor*)
-                   (let ((val (funcall reader obj)))
-                     (funcall (typecase val
-                                ((or ctype xset list) #'ctype-to-core)
-                                (sb-kernel::numtype-aspects #'numtype-aspects-to-core)
-                                (t #'host-constant-to-core))
-                              val)))))
+               (let ((val (funcall reader obj)))
+                 (funcall (typecase val
+                            ((or ctype xset list) #'ctype-to-core)
+                            (sb-kernel::numtype-aspects #'numtype-aspects-to-core)
+                            (t #'host-constant-to-core))
+                          val))))
              ((word sb-vm:signed-word)
               (write-wordindexed/raw result (+ sb-vm:instance-slots-offset index)
-                                     (or (cdr override) (funcall reader obj)))))))
-       (cond ((classoid-p obj) ; Place classoid into its classoid-cell.
-              (let ((cell (cold-find-classoid-cell (classoid-name obj) :create t)))
-                (write-slots cell :classoid result)))
-             ((ctype-p obj)
+                                     (funcall reader obj))))))
+       (cond ((ctype-p obj)
               ;; If OBJ belongs in a hash container, then deduce which
               (let* ((hashset (sb-kernel::ctype->hashset-sym obj))
                      (preload
@@ -1581,6 +1559,28 @@ core and return a descriptor to it."
                 (when preload ; Record it
                   (cold-push (cold-cons result preload) 'sb-kernel::*!initial-ctypes*)))))
        result))))
+
+(defun fill-primitive-object-layouts ()
+  (let ((names (make-array 256 :initial-element 'sb-kernel::random-class)))
+    (dolist (x sb-kernel::*builtin-classoids*)
+      (destructuring-bind (name &key codes &allow-other-keys) x
+        (dolist (code codes)
+          (setf (svref names code) name))))
+    ;; widetag-of can return n-widetag-bits-long result for immediates/conses/functions.
+    (loop for i from sb-vm:list-pointer-lowtag by (* 2 sb-vm:n-word-bytes)
+          below 256
+          do (setf (aref names i) 'cons))
+    (loop for i from sb-vm:fun-pointer-lowtag by (* 2 sb-vm:n-word-bytes)
+          below 256
+          do (setf (aref names i) 'function))
+    (loop for i from sb-vm:even-fixnum-lowtag by (ash 1 sb-vm:n-fixnum-tag-bits)
+          below 256
+          do (setf (aref names i) 'fixnum))
+    (setf (aref names sb-kernel::index-of-layout-for-null) 'null)
+    (loop with vector = (cold-symbol-value '**primitive-object-layouts**)
+          for name across names
+          for i from 0
+          do (cold-svset vector i (cold-layout-descriptor (gethash name *cold-layouts*))))))
 
 (defun initialize-layouts ()
   (flet ((chill-layout (name &rest inherits)
@@ -1766,11 +1766,14 @@ core and return a descriptor to it."
                    (error "host-constant-to-core: can't convert ~S"
                           value))))))))
 
-;; Look up the target's descriptor for #'FUN where FUN is a host or cold symbol.
-(defun cold-symbol-function (symbol &optional (errorp t))
-  (let* ((symbol (if (symbolp symbol) symbol (warm-symbol symbol)))
-         (f #+linkage-space (read-wordindexed (cold-intern symbol) sb-vm:symbol-fdefn-slot)
-            #-linkage-space (cold-fdefn-fun (ensure-cold-fdefn symbol))))
+;; Look up the target's descriptor for #'NAME, NAME being a host or cold
+;; function name
+(defun cold-symbol-function (name &optional (errorp t))
+  (let* ((symbol (if (symbolp name) name (warm-fun-name name)))
+         (f (if (symbolp symbol)
+                #+linkage-space (read-wordindexed (cold-intern symbol) sb-vm:symbol-fdefn-slot)
+                #-linkage-space (cold-fdefn-fun (ensure-cold-fdefn symbol))
+                (cold-fdefn-fun (ensure-cold-fdefn name))))) ; (SETF x) ...
     (cond ((and (not (cold-null f)) (/= (descriptor-bits f) 0)) f)
           (errorp (error "Expected a definition for ~S in cold load" symbol))
           (t nil))))
@@ -1974,11 +1977,13 @@ core and return a descriptor to it."
     (setq *t-descriptor* t-symbol)
     (cold-set t-symbol t-symbol))
 
-  ;; Establish the value of **PRIMITIVE-OBJECT-LAYOUTS**
-  #+x86-64
+  ;; Establish the value of **PRIMITIVE-OBJECT-LAYOUTS**.
   (cold-set '**primitive-object-layouts**
+            #+x86-64
             (make-random-descriptor
-             (logior sb-vm:static-space-start sb-vm:other-pointer-lowtag)))
+             (logior sb-vm:static-space-start sb-vm:other-pointer-lowtag))
+            #-x86-64
+            (vector-in-core (make-list 256)))
 
   ;; Dynamic-space code can't use "call rel32" to reach the assembly code
   ;; in a single instruction if too far away. The solution is to have a static-space
@@ -2019,6 +2024,10 @@ core and return a descriptor to it."
                        (cold-cons (cold-intern (car pair))
                                   (cold-layout-descriptor (cdr pair))))
                      (sort-cold-layouts))))
+  (loop for cell being each hash-value of *classoid-cells*
+        for classoid = (read-slot cell :classoid)
+        unless (cold-null classoid)
+          do (write-slots cell :pcl-class (read-slot classoid :pcl-class)))
   ;; MAKE-LAYOUT uses ATOMIC-INCF which returns the value in the cell prior to
   ;; increment, so we need to add 1 to get to the next value for it because
   ;; we always pre-increment *general-layout-uniqueid-counter* when reading it.
@@ -2076,8 +2085,7 @@ core and return a descriptor to it."
   ;; and not cold-init, I think we should use an ordinary DEFPACKAGE for
   ;; the added-on bits. What I've done is somewhat of a fragile kludge.
   (let (syms)
-    (with-package-iterator (iter '("SB-PCL" "SB-MOP" "SB-GRAY" "SB-SEQUENCE"
-                                   "SB-PROFILE" "SB-EXT" "SB-VM"
+    (with-package-iterator (iter '("SB-PCL" "SB-PROFILE" "SB-EXT" "SB-VM"
                                    "SB-C" "SB-FASL" "SB-DEBUG")
                                  :external)
       (loop
@@ -2228,7 +2236,7 @@ core and return a descriptor to it."
      (ash sb-vm:simple-fun-insts-offset sb-vm:word-shift)))
 
 (defun cold-fset (name function)
-  (aver (= (descriptor-widetag function) sb-vm:simple-fun-widetag))
+  (aver (= (descriptor-lowtag function) sb-vm:fun-pointer-lowtag))
   #-linkage-space
   (let ((fdefn (ensure-cold-fdefn
                 ;; (SETF f) was descriptorized when dumped, symbols were not.
@@ -2241,11 +2249,14 @@ core and return a descriptor to it."
     (write-wordindexed fdefn sb-vm:fdefn-fun-slot function)
     (write-wordindexed/raw
      fdefn sb-vm:fdefn-raw-addr-slot
-     (or #+(or sparc arm riscv loongarch64) ; raw addr is the function descriptor
-         (descriptor-bits function)
-         ;; For all others raw addr is the starting address
-         (+ (descriptor-base-address function)
-            (ash sb-vm:simple-fun-insts-offset sb-vm:word-shift))))
+     (cond ((/= (descriptor-widetag function) sb-vm:simple-fun-widetag)
+            (lookup-assembler-reference 'sb-vm::closure-tramp))
+           (t
+            (or #+(or sparc arm riscv loongarch64) ; raw addr is the function descriptor
+                (descriptor-bits function)
+                ;; For all others raw addr is the starting address
+                (+ (descriptor-base-address function)
+                   (ash sb-vm:simple-fun-insts-offset sb-vm:word-shift))))))
     fdefn)
   #+linkage-space
   (let ((fname (if (symbolp name) (cold-intern name) (ensure-cold-fdefn name))))
@@ -2262,7 +2273,9 @@ core and return a descriptor to it."
     (let ((type-classoid-cell-info
             (sb-c::meta-info-number (sb-c::meta-info :type :classoid-cell)))
           (type-kind-info
-            (sb-c::meta-info-number (sb-c::meta-info :type :kind))))
+            (sb-c::meta-info-number (sb-c::meta-info :type :kind)))
+          (type-builtin-info
+            (sb-c::meta-info-number (sb-c::meta-info :type :builtin))))
       ;; Iteration order is immaterial. The symbols will get sorted later.
       (maphash (lambda (symbol cold-classoid-cell)
                  (let ((packed-info
@@ -2279,6 +2292,17 @@ core and return a descriptor to it."
                            (packed-info-insert
                             packed-info sb-impl::+no-auxiliary-key+
                             type-kind-info (cold-intern :instance))))
+                   (when (typep (find-classoid symbol nil) 'built-in-classoid)
+                     (let* ((classoid (read-slot cold-classoid-cell :classoid))
+                            (translation (read-slot classoid :translation)))
+                       (setf packed-info
+                             (packed-info-insert
+                              (packed-info-insert
+                               packed-info sb-impl::+no-auxiliary-key+
+                               type-kind-info (cold-intern :primitive))
+                              sb-impl::+no-auxiliary-key+
+                              type-builtin-info
+                              (if (cold-null translation) classoid translation)))))
                    (setf (gethash symbol hashtable) packed-info)))
                *classoid-cells*)))
   hashtable)
@@ -2690,12 +2714,14 @@ Legal values for OFFSET are -4, -8, -12, ..."
                          (number-to-core counter)) *!cold-toplevels*)
         (setf *load-time-value-counter* (1+ counter))
         (make-ltv-patch counter))
-      (let* ((des (pop-stack))
-             (arg (if (descriptor-p des) (host-object-from-core des) des))
-             (function (pop-stack)))
-        (unless (= n 1)
+      (let* ((args (nreverse (loop repeat n collect (pop-stack))))
+             (function (pop-stack))
+             (des (car args))
+             (arg (if (descriptor-p des) (host-object-from-core des) des)))
+        (unless (or (= n 1) (eq function 'cold-bridge-op))
           (error "Can't FOP-FUNCALL random stuff in cold load."))
         (ecase function
+          (cold-bridge-op (cold-bridge-op arg (cdr args)))
           (values-specifier-type
            (ctype-to-core (if (eq arg '*)
                               *wild-type*
@@ -2712,7 +2738,10 @@ Legal values for OFFSET are -4, -8, -12, ..."
 (define-cold-fop (fop-funcall-for-effect (n))
   (if (= n 0)
       (push (pop-stack) *!cold-toplevels*)
-      (error "Can't FOP-FUNCALL-FOR-EFFECT random stuff in cold load")))
+      (let ((args (nreverse (loop repeat n collect (pop-stack)))))
+        (unless (eq (pop-stack) 'cold-bridge-op)
+          (error "Can't FOP-FUNCALL-FOR-EFFECT random stuff in cold load"))
+        (cold-bridge-op (car args) (cdr args)))))
 
 (define-cold-fop (fop-named-constant-set (index))
   (push (cold-list (cold-intern :named-constant)
@@ -2810,6 +2839,90 @@ Legal values for OFFSET are -4, -8, -12, ..."
                                    (aver (predicate-for-specializer class-symbol))
                                    class))
                            fun))))))))))
+
+;;; The operations of the bridge's writer
+
+;;; key -> (function . positions)
+(defvar *cold-pcl-functions* (make-hash-table :test 'equal))
+
+(defun cold-classoid (name type)
+  (let* ((cell (gethash name *classoid-cells*))
+         (classoid (and cell (read-slot cell :classoid))))
+    (if (and classoid (not (cold-null classoid)))
+        classoid
+        (let ((result (allocate-struct-of-type type)))
+          (dovector (dsd (type-dd-slots-or-lose type))
+            (when (eq (dsd-raw-type dsd) t)
+              (write-wordindexed result (+ sb-vm:instance-slots-offset (dsd-index dsd))
+                                 *nil-descriptor*)))
+          (write-slots (cold-find-classoid-cell name :create t) :classoid result)
+          result))))
+
+(defun allocate-bridge-fin (layout n-info hash)
+  (declare (ignorable hash))
+  (let* ((n-words (+ sb-vm:funcallable-instance-info-offset n-info))
+         (fin (allocate-cold-descriptor *dynamic* (ash n-words sb-vm:word-shift)
+                                        sb-vm:fun-pointer-lowtag
+                                        #+executable-funinstances :code)))
+    (write-header-word fin (sb-vm::compute-object-header
+                            n-words sb-vm:funcallable-instance-widetag))
+    #+compact-instance-header (set-instance-layout fin layout)
+    #-compact-instance-header
+    (write-wordindexed fin sb-vm::funcallable-instance-layout-slot layout)
+    #-executable-funinstances
+    (write-wordindexed/raw fin sb-vm:funcallable-instance-trampoline-slot
+                           (lookup-assembler-reference 'sb-vm::funcallable-instance-tramp))
+    ;; Its trampoline is its own instructions (WRITE-FUNINSTANCE-PROLOGUE).
+    #+executable-funinstances
+    (progn
+      (write-wordindexed/raw fin sb-vm:funcallable-instance-trampoline-slot
+                             (+ (descriptor-base-address fin) (ash 2 sb-vm:word-shift)))
+      (write-wordindexed/raw fin 2 sb-vm::funinstance-prologue-word0)
+      (write-wordindexed/raw fin 3 (logior sb-vm::funinstance-prologue-word1 (ash hash 32))))
+    fin))
+
+(defun cold-bridge-op (op args)
+  (setq args (mapcar (lambda (x) (if (descriptor-p x) x (host-constant-to-core x))) args))
+  (flet ((data (x) (host-object-from-core x)))
+    (ecase op
+      (:function
+       (destructuring-bind (key positions fun) args
+         (setf (gethash (data key) *cold-pcl-functions*) (cons fun (data positions)))))
+      (:closure
+       (destructuring-bind (key name &rest values) args
+         (destructuring-bind (fun . positions)
+             (or (gethash (data key) *cold-pcl-functions*)
+                 (error "bridge: no function for ~S" (data key)))
+           (if (null positions)
+               fun
+               (let* ((namedp (not (cold-null name)))
+                      (n-values (length positions))
+                      (n-words (+ sb-vm:closure-info-offset n-values
+                                  (if (and namedp (evenp n-values)) 1 0)))
+                      (closure (allocate-object *dynamic* (+ n-words (if namedp 1 0))
+                                                sb-vm:fun-pointer-lowtag)))
+                 (write-header-word
+                  closure
+                  (logior (sb-vm::compute-object-header n-words sb-vm:closure-widetag)
+                          (if namedp #x800000 0))) ; CLOSURE-EXTRA-DATA-INDICATOR
+                 (write-wordindexed/raw closure sb-vm:closure-fun-slot
+                                        #+(or arm64 ppc64 x86 x86-64) (cold-fun-entry-addr fun)
+                                        #-(or arm64 ppc64 x86 x86-64) (descriptor-bits fun))
+                 (loop for position in positions for i from sb-vm:closure-info-offset
+                       do (write-wordindexed closure i (nth position values)))
+                 (when namedp
+                   (write-wordindexed closure n-words name))
+                 closure)))))
+      (:funcallable
+       (destructuring-bind (layout n-info hash) args
+         (allocate-bridge-fin layout (data n-info) (data hash))))
+      (:classoid
+       (destructuring-bind (name type) (mapcar #'data args)
+         (when (member type '(sb-kernel::condition-classoid sb-kernel::standard-classoid))
+           (setf (sb-int:info :type :kind name) :instance))
+         (cold-classoid name type)))
+      (:vector (vector-in-core args))
+      (:cold-set (cold-set (data (first args)) (second args))))))
 
 (define-cold-fop (fop-fdefn)
   (let ((name (pop-stack)))
@@ -4091,7 +4204,10 @@ INDEX   LINK-ADDR       FNAME    FUNCTION  NAME
           for offset from sb-vm:n-word-bytes by sb-vm:n-word-bytes
           do (let* ((fname (the descriptor (aref table i)))
                     (fun (read-wordindexed fname sb-vm:fdefn-fun-slot)))
-               (unless (zerop (descriptor-bits fun))
+               (when (and (not (zerop (descriptor-bits fun)))
+                          (or (= (descriptor-widetag fun) sb-vm:simple-fun-widetag)
+                              #+executable-funinstances
+                              (= (descriptor-widetag fun) sb-vm:funcallable-instance-widetag)))
                  (setf (bvref-word data offset)
                        (read-bits-wordindexed fun sb-vm:simple-fun-self-slot)))))
     (force-output core-file) ; not sure if this does anything
@@ -4497,6 +4613,7 @@ INDEX   LINK-ADDR       FNAME    FUNCTION  NAME
       ;; Tidy up loose ends left by cold loading. ("Postpare from cold load?")
       (when core-file-name
         (sort-initial-methods)
+        (fill-primitive-object-layouts)
         (resolve-deferred-known-funs)
         (setq foreign-symbols (foreign-symbols-to-core))
         (finish-symbols)

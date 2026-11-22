@@ -36,6 +36,13 @@
 ;;;; specification.
 
 (in-package "SB-PCL")
+
+;;; Only in make-host-2, not the target (even with chill.lisp's *FEATURES*).
+;;; A function, so that macros can call the host's: #+SB-XC-HOST code in a
+;;; macro is gone once the cross-compiler compiles it.
+(declaim (inline cross-compiling-p))
+(defun cross-compiling-p ()
+  #+sb-xc-host (member :sb-xc sb-xc:*features*))
 
 
 (declaim (inline defstruct-classoid-p))
@@ -85,6 +92,101 @@
   (setf (%funcallable-instance-fun fin) new-value))
 
 
+;;; A closure genesis can make, of a function it finds by a key, and that
+;;; may close over VARS.  NAME is the key, a list that is not a function
+;;; name, or a string that names the closure, whose key is (NAME).  The
+;;; host only records VARS' values: it never calls it.
+(defmacro template-lambda (name (&rest vars) lambda-list &body body)
+  #+sb-xc-host (declare (ignore lambda-list body))
+  (let ((key (if (stringp name) (list name) name)))
+    #+sb-xc-host
+    `(make-host-function ',key (list ,@vars) #'error)
+    #-sb-xc-host
+    `(,@(if (stringp name) `(named-lambda ,name) '(lambda)) ,lambda-list
+      (declare (sb-c::closure-template ,key ,@vars))
+      ,@body)))
+;;; #'NAME, which genesis can write
+(defmacro !global-function (name)
+  #+sb-xc-host `(host-global-function ',name)
+  #-sb-xc-host `#',name)
+
+;;; method function stuff.
+;;;
+;;; PCL historically included a so-called method-fast-function, which
+;;; is essentially a method function but with (a) a precomputed
+;;; continuation for CALL-NEXT-METHOD and (b) a permutation vector for
+;;; slot access.  [ FIXME: see if we can understand these two
+;;; optimizations before commit. ]  However, the presence of the
+;;; fast-function meant that we violated AMOP and the effect of the
+;;; :FUNCTION initarg, and furthermore got to potentially confusing
+;;; situations where the function and the fast-function got out of
+;;; sync, so that calling (method-function method) with the defined
+;;; protocol would do different things from (call-method method) in
+;;; method combination.
+;;;
+;;; So we define this internal method function structure, which we use
+;;; when we create a method function ourselves.  This means that we
+;;; can hang the various bits of information that we want off the
+;;; method function itself, and also that if a user overrides method
+;;; function creation there is no danger of having the system get
+;;; confused.
+(!defstruct-with-alternate-metaclass %method-function
+  :slot-names (fast-function)
+  :constructor %make-method-function
+  :superclass-name function
+  :metaclass-name static-classoid
+  :metaclass-constructor make-static-classoid
+  :dd-type funcallable-structure)
+;; For #+executable-funinstances the hash code occupies 4 unused bytes in
+;; the 2nd of the raw words containing the builtin trampoline instructions.
+;; I don't know why it was ever important to save a whopping 1 word per function.
+;; Maybe it forced alignment of machine instructions to a 16-byte boundary
+;; when the builtin trampoline followed the CLOS slots?
+(sb-kernel:!defstruct-with-alternate-metaclass standard-funcallable-instance
+  :slot-names (clos-slots #-executable-funinstances hash-code)
+  :constructor %make-standard-funcallable-instance
+  :superclass-name function
+  :metaclass-name static-classoid
+  :metaclass-constructor make-static-classoid
+  :dd-type funcallable-structure)
+
+(macrolet ((define-class-predicates (&rest specs)
+             `(progn
+                ,@(loop for (class-name predicate) in specs
+                        collect `(defun ,predicate (x) (typep x ',class-name))))))
+  (define-class-predicates
+    (specializer specializerp)
+    (standard-specializer standard-specializer-p)
+    (exact-class-specializer exact-class-specializer-p)
+    (class-eq-specializer class-eq-specializer-p)
+    (eql-specializer eql-specializer-p)
+    (class classp)
+    (slot-class slot-class-p)
+    (std-class std-class-p)
+    (standard-class standard-class-p)
+    (funcallable-standard-class funcallable-standard-class-p)
+    (condition-class condition-class-p)
+    (structure-class structure-class-p)
+    (forward-referenced-class forward-referenced-class-p)
+    (method method-p) ; shouldn't this be spelled METHODP? (like CLASSP)
+    (standard-method standard-method-p)
+    (accessor-method accessor-method-p)
+    (standard-accessor-method standard-accessor-method-p)
+    (standard-reader-method standard-reader-method-p)
+    (standard-writer-method standard-writer-method-p)
+    (global-reader-method global-reader-method-p)
+    (global-writer-method global-writer-method-p)
+    (global-boundp-method global-boundp-method-p)
+    (global-makunbound-method global-makunbound-method-p)
+    (generic-function generic-function-p)
+    (standard-generic-function standard-generic-function-p)
+    (method-combination method-combination-p)
+    (long-method-combination long-method-combination-p)
+    (short-method-combination short-method-combination-p)))
+
+(defun safe-code-p (&optional env)
+  (sb-c::policy (or env (sb-c::make-null-lexenv)) (eql safety 3)))
+
 ;;; When given a funcallable instance, SET-FUN-NAME *must* side-effect
 ;;; that FIN to give it the name. When given any other kind of
 ;;; function SET-FUN-NAME is allowed to return a new function which is
@@ -124,6 +226,12 @@
                       (every #'symbolp (car (last new-name))))))
     (setf (fdefinition new-name) fun))
   fun)
+;;; Only the names of functions that genesis writes matter.
+#+sb-xc-host
+(defun set-fun-name (fun new-name)
+  (let ((record (host-function-record fun)))
+    (when record (setf (host-function-fun-name record) new-name)))
+  fun)
 
 ;;; This definition is for interpreted code.
 ;;; FIXME: (1) is EXPLICIT-CHECK really doing anything here?
@@ -140,3 +248,6 @@
 ;;; MAKE-METHOD-LAMBDA-INTERNAL.
 (sb-impl:define-thread-local *method-name* nil)
 (sb-impl:define-thread-local *method-lambda-list* nil)
+
+;;; The CARs of PCL's function names (compiler-support.lisp)
+(define-load-time-global *internal-pcl-generalized-fun-name-symbols* nil)

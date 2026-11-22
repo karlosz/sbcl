@@ -637,7 +637,7 @@ possibly temporarily, because it might be used internally.")
    "DEF!STRUCT" "DEF!TYPE"
    "*!REMOVABLE-SYMBOLS*"
 
-   ;; bootstrapping macro whose effect is to delay until warm load.
+   ;; MAKE-LOAD-FORM methods for the host, cross-compiler and target
 
    "!SET-LOAD-FORM-METHOD"
 
@@ -2263,7 +2263,8 @@ is a good idea, but see SB-SYS re. blurring of boundaries.")
            "EXTENDED-SEQUENCE-P"
 
            "BUILT-IN-CLASSOID" "CONDITION-CLASSOID-P"
-           "CONDITION-CLASSOID-SLOTS" "MAKE-UNDEFINED-CLASSOID"
+           "CONDITION-CLASSOID-CLASS-SLOTS" "CONDITION-CLASSOID-HAIRY-SLOTS"
+           "MAKE-UNDEFINED-CLASSOID"
            "FIND-CLASSOID" "CLASSOID" "CLASSOID-DIRECT-SUPERCLASSES"
            "MAKE-LAYOUT"
            "INSURED-FIND-CLASSOID" "ORDER-LAYOUT-INHERITS"
@@ -2292,19 +2293,7 @@ is a good idea, but see SB-SYS re. blurring of boundaries.")
 
            "ALLOCATE-CONDITION"
 
-           "CONDITION-SLOT-VALUE"
-           "SET-CONDITION-SLOT-VALUE"
-           "CONDITION-SLOT-BOUNDP"
-           "CONDITION-SLOT-MAKUNBOUND"
-
-           "CONDITION-SLOT-ALLOCATION"
-           "CONDITION-SLOT-DOCUMENTATION"
-           "CONDITION-SLOT-INITARGS"
-           "CONDITION-SLOT-INITFORM"
-           "CONDITION-SLOT-INITFORM-P"
-           "CONDITION-SLOT-INITFUNCTION"
-           "CONDITION-SLOT-NAME" "CONDITION-SLOT-READERS"
-           "CONDITION-SLOT-WRITERS"
+           "CONDITION-INSTANCE-SLOT" "SET-CONDITION-INSTANCE-SLOT"
 
            "REDEFINITION-WARNING"
            "REDEFINITION-WITH-DEFUN"
@@ -2343,7 +2332,7 @@ is a good idea, but see SB-SYS re. blurring of boundaries.")
            "!RANDOM-COLD-INIT"
            "!LOADER-COLD-INIT"
            "!POLICY-COLD-INIT-OR-RESANIFY"
-           "!LATE-PROCLAIM-COLD-INIT" "!CLASS-FINALIZE"
+           "!LATE-PROCLAIM-COLD-INIT"
 
            "FLOAT-COLD-INIT-OR-REINIT"
            "GC-REINIT"

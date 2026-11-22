@@ -84,6 +84,32 @@
    (lambda ()
      (%%compiler-defclass name readers writers slots))))
 
+;;; Parts of DEFINE-CONDITION's expansion.  When cross-compiling, the host braid
+;;; makes the condition and only its report function is compiled.
+(defun condition-initfunction (form)
+  #-sb-xc-host `#'(lambda () ,form)
+  #+sb-xc-host `(sb-pcl::pcl-compile '(lambda () ,form) :safe (lambda () ,form)))
+#-sb-xc-host
+(defun condition-definition-forms (name compile-time definition report)
+  `(,@compile-time
+    ,definition
+    ;; This needs to be after %DEFINE-CONDITION in case :REPORT
+    ;; is a lambda referring to condition slot accessors:
+    ;; they're not proclaimed as functions before it has run if
+    ;; we're under EVAL or loaded as source.
+    (%set-condition-report ',name ,report)))
+#+sb-xc-host
+(defun condition-definition-forms (name compile-time definition report)
+  (declare (ignore compile-time))
+  (aver *top-level-form-p*)
+  ;; Genesis finds the report function by its name.
+  (let ((key (second report)))
+    `((eval-when (:compile-toplevel)
+        ,definition
+        (%set-condition-report
+         ',name ,(and report `(sb-pcl::make-host-function ',key nil #'error))))
+      ,@(and report (list (sb-pcl::declare-closure-template report key))))))
+
 (in-package "SB-PCL")
 
 ;;;; DEFCLASS macro and close personal friends
@@ -101,17 +127,24 @@
 (declaim (ftype function class-direct-slots))
 (declaim (ftype (function (t t t) (values cons t t t &optional)) make-structure-class-defstruct-form))
 
+(declaim (inline braid-class-p))
+(defun braid-class-p (name)
+  (declare (ignorable name))
+  #+sb-xc-host
+  (and (cross-compiling-p)
+       (let ((cell (sb-kernel:find-classoid-cell name)))
+         (and cell (sb-kernel:classoid-cell-pcl-class cell) t))))
+
 ;;; Like the DEFMETHOD macro, the expansion of the DEFCLASS macro is
-;;; fixed. DEFCLASS always expands into a call to LOAD-DEFCLASS. Until
-;;; the meta-braid is set up, LOAD-DEFCLASS has a special definition
-;;; which simply collects all class definitions up, when the metabraid
-;;; is initialized it is done from those class definitions.
-;;;
-;;; After the metabraid has been setup, and the protocol for defining
-;;; classes has been defined, the real definition of LOAD-DEFCLASS is
-;;; installed by the file std-class.lisp
+;;; fixed. DEFCLASS expands into a call to LOAD-DEFCLASS, or when the host
+;;; compiles PCL, to !EARLY-LOAD-DEFCLASS, which only collects the class
+;;; definitions the meta-braid is made from.
 (sb-xc:defmacro defclass (&environment env name direct-superclasses direct-slots &rest options)
   (check-class-name name nil)
+  ;; If the host braid has the class already, there is nothing to compile.
+  (when (braid-class-p name)
+    (return-from defclass
+      `(eval-when (:compile-toplevel) (note-xc-source ',name))))
   (let ((expansion-state (make-array 4 :initial-element nil)))
     ;; FIXME: It would be nice to collect all errors from the
     ;; expansion of a defclass and signal them in a single go.
@@ -126,15 +159,14 @@
             ;; DEFSTRUCT-P should be true if the class is defined
             ;; with a metaclass STRUCTURE-CLASS, so that a DEFSTRUCT
             ;; is compiled for the class.
-            (defstruct-p (and (eq **boot-state** 'complete)
-                              (let ((mclass (find-class metaclass nil)))
-                                (and mclass
-                                     (*subtypep
-                                      mclass
-                                      *the-class-structure-class*))))))
+            (defstruct-p (let ((mclass (find-class metaclass nil)))
+                           (and mclass
+                                (*subtypep mclass *the-class-structure-class*)))))
         (let* ((defclass-form
                  `(let ,(mapcar #'cdr *initfunctions-for-this-defclass*)
-                    (load-defclass ',name
+                    (,(or #+sb-xc-host (and (not (cross-compiling-p)) '!early-load-defclass)
+                          'load-defclass)
+                                   ',name
                                    ',metaclass
                                    ',direct-superclasses
                                    (list ,@canonical-slots)
@@ -190,7 +222,13 @@
                     ',*readers-for-this-defclass*
                     ',*writers-for-this-defclass*
                     ',*slot-names-for-this-defclass*))
-                 ,defclass-form)))))))
+                 ,(cond ((cross-compiling-p) ; (the host braid's)
+                         (aver sb-kernel:*top-level-form-p*)
+                         `(eval-when (:compile-toplevel)
+                            ,defclass-form
+                            ;; now: lazy finalization would invalidate cached layouts
+                            (sb-mop:finalize-inheritance (find-class ',name))))
+                        (t defclass-form)))))))))
 
 (defun canonize-defclass-options (expansion-state class-name options)
   (declare (type (simple-vector 4) expansion-state))
@@ -345,8 +383,10 @@
                  ((nil) 'constantly-nil)
                  (0 'constantly-0)))))
     (if constant-function
-        `(function ,constant-function)
-        (let* ((initform `(sb-c::with-source-form ,source-form
+        #-sb-xc-host `(function ,constant-function)
+        #+sb-xc-host `(host-global-function ',constant-function)
+        (let* (#+sb-xc-host (form initform)
+               (initform `(sb-c::with-source-form ,source-form
                             (the* (,type :source-form ,initform
                                    ;; Don't want to insert a cast,
                                    ;; as a subclass may change the type,
@@ -358,6 +398,9 @@
           (unless entry
             (setq entry (list initform
                               (gensym)
+                              #+sb-xc-host ; (genesis writes FORM compiled)
+                              `(pcl-compile '(lambda () ,form) :safe (lambda () ,initform))
+                              #-sb-xc-host
                               `(function
                                 (lambda ()
                                  (declare (optimize (sb-c:store-coverage-data 0)

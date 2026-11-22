@@ -1079,7 +1079,7 @@
              ((*lexenv* result-type post-binding-lexenv
                         lambda-list explicit-check source-form
                         local-policy lambda-debug-name
-                        top-level-form-p)
+                        top-level-form-p closure-template)
               (process-decls decls (append aux-vars vars) nil
                              :binding-form-p t :allow-lambda-list t
                              :allow-lambda-for-defun allow-lambda-for-defun))
@@ -1122,6 +1122,8 @@
                                                  :local-policy local-policy)))))
     (when explicit-check
       (setf (getf (functional-plist res) 'explicit-check) explicit-check))
+    (when closure-template
+      (setf (getf (functional-plist res) 'closure-template) closure-template))
     (setf (functional-inline-expansion res) (or (and (not defun-name) source-form) form))
     (setf (functional-arg-documentation res)
           (if (eq lambda-list :unspecified)
@@ -1735,7 +1737,8 @@ is potentially harmful to any already-compiled callers using (SAFETY 0)."
 ;;; The inline lambda will be NIL for a structure accessor, predicate, or copier
 ;;; since those can always be reconstructed from a defstruct description.
 (defun %compiler-defun (name compile-toplevel &optional inline-lambda extra-info)
-  (cond (compile-toplevel
+  ;; (unbound when the host compiles PCL's structure accessors for itself)
+  (cond ((and compile-toplevel (boundp '*ir1-namespace*))
          (let ((defined-fun nil))
            (with-single-package-locked-error
                (:symbol name "defining ~S as a function")

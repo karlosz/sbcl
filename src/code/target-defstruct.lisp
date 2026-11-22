@@ -292,10 +292,6 @@
 
 ;;;; target-only parts of the DEFSTRUCT top level code
 
-;;; A list of hooks designating functions of one argument, the
-;;; classoid, to be called when a defstruct is evaluated.
-(define-load-time-global *defstruct-hooks* nil)
-
 ;;; the part of %DEFSTRUCT which makes sense only on the target SBCL
 ;;;
 (defmacro set-layout-equalp-impl (layout newval)
@@ -303,22 +299,6 @@
 
 (defun assign-equalp-impl (type-name function)
   (set-layout-equalp-impl (find-layout type-name) function))
-
-;;; This variable is just a somewhat hokey way to pass additional
-;;; arguments to the defstruct hook (which renders the structure definition
-;;; into a CLOS class) without having to figure out some means of stashing
-;;; functions in the DD or DD for the structure.
-(defvar *struct-access-fragments* nil)
-(define-load-time-global *struct-access-fragments-delayed* nil)
-
-(defun !bootstrap-defstruct-hook (classoid)
-  ;; I hate this, but do whatever it takes...
-  ;; A better approach might be to write the correct data
-  ;; into the LAYOUT-SLOT-TABLE now.
-  ;; (I think that's where the code fragments end up)
-  (unless (member (classoid-name classoid) '(pathname condition)) ; KLUDGE
-    (push (cons (classoid-name classoid) *struct-access-fragments*)
-          *struct-access-fragments-delayed*)))
 
 (defun %target-defstruct (dd equalp &rest accessors)
   (declare (type defstruct-description dd))
@@ -357,18 +337,11 @@
                     (lambda (a b)
                       (sb-impl::instance-equalp* comparators a b)))))))
 
-    (let ((*struct-access-fragments* accessors))
-      (dolist (fun *defstruct-hooks*)
-        (funcall fun classoid))))
+    ;; Genesis wrote the CLOS classes of those that cold init defines.
+    (when *type-system-initialized*
+      (sb-pcl::ensure-defstruct-class classoid accessors)))
 
   (dd-name dd))
-(defun !target-defstruct-altmetaclass (dd &rest accessors)
-  (declare (type defstruct-description dd))
-  (let ((classoid (find-classoid (dd-name dd)))
-        (*struct-access-fragments* accessors))
-    (dolist (fun *defstruct-hooks*)
-      (funcall fun classoid)))
-  t)
 
 ;;; Copy any old kind of structure.
 
@@ -522,22 +495,7 @@
       (let* ((layout (%instance-layout structure))
              (dd (layout-info layout))
              (name (layout-classoid-name layout)))
-        (cond ((not dd)
-               ;; FIXME? this branch may be unnecessary as a consequence
-               ;; of change f02bee325920166b69070e4735a8a3f295f8edfd which
-               ;; stopped the badness is a stronger way. It should be the case
-               ;; that absence of a DD can't happen unless the classoid is absent.
-               ;; KLUDGE: during warm build, we may see a CONDITION or STANDARD-OBJECT
-               ;; here, and we need a way to get a handle on it (for SB-VM:HEXDUMP at least).
-               ;; I'm not sure why a  condition-report function isn't called in the former
-               ;; case. Using the default structure printer won't solve anything, because
-               ;; the layout of a condition does not describe any slot of interest.
-               (pprint-logical-block (stream nil :prefix "#<" :suffix ">")
-                 (prin1 name stream)
-                 (write-char #\space stream)
-                 (write-string "(no LAYOUT-INFO) " stream)
-                 (write (get-lisp-obj-address structure) :base 16 :radix t :stream stream)))
-              ((not (dd-slots dd))
+        (cond ((not (dd-slots dd))
                ;; the structure type doesn't count as a component for *PRINT-LEVEL*
                ;; processing. We can likewise elide the logical block processing,
                ;; since all we have to print is the type name. -- CSR, 2004-10-05

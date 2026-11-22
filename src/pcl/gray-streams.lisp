@@ -340,7 +340,6 @@
 (defgeneric stream-file-position (stream &optional position-spec)
   (:documentation
    "Used by FILE-POSITION. Returns or changes the current position within STREAM."))
-(sb-pcl::!install-cross-compiled-methods 'stream-file-position)
 
 (defmethod stream-file-position ((stream fundamental-stream) &optional position-spec)
   (declare (ignore stream position-spec))

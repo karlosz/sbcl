@@ -1726,17 +1726,7 @@
   (flushable))
 (defknown get-output-stream-string (stream) simple-string ())
 (defknown streamp (t) boolean (movable foldable flushable))
-(defknown stream-element-type (stream) type-specifier ; can it return a CLASS?
-  (movable foldable flushable))
 (defknown stream-external-format (stream) t (flushable))
-(defknown (output-stream-p input-stream-p) (stream) boolean
-  (movable foldable flushable))
-(defknown (binary-input-stream-p binary-output-stream-p) (stream) boolean
-  (movable foldable flushable))
-(defknown (character-input-stream-p character-output-stream-p) (stream) boolean
-  (movable foldable flushable))
-(defknown open-stream-p (stream) boolean (flushable))
-(defknown close (stream &key (:abort t)) (eql t) ())
 (defknown file-string-length (stream (or string character))
   (or unsigned-byte null)
   (flushable))
@@ -2507,7 +2497,6 @@
 ;; just knowing the type.
 (defknown (setf symbol-plist) (list symbol) list ()
   :derive-type #'result-type-first-arg)
-(defknown (setf documentation) ((or string null) t symbol) (or string null) ())
 (defknown %setnth (unsigned-byte (modifying list) t) t ()
   :derive-type #'result-type-last-arg)
 (defknown %set-fill-pointer ((modifying complex-vector) index) index ()

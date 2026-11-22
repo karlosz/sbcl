@@ -63,47 +63,6 @@
     (setq spec-ll (pop cdr-of-form))
     (values qualifiers spec-ll cdr-of-form)))
 
-;;;; Rudimentary DEFMETHOD
-
-;;; This expander avoids the use of the rest of CLOS in order to help
-;;; with bootstrapping.
-(sb-xc:defmacro defmethod (name &rest args)
-  (check-designator name 'defmethod #'legal-fun-name-p "function name")
-  (multiple-value-bind (qualifiers lambda-list body)
-      (parse-defmethod args)
-    (multiple-value-bind (parameters unspecialized-ll specializers)
-        (parse-specialized-lambda-list lambda-list)
-      (multiple-value-bind (forms decls)
-          (parse-body body nil) ; Note: disallowing docstring
-        `(!early-load-method 'standard-method
-          ',name ',qualifiers ',specializers ',unspecialized-ll
-          ;; OAOO problem: compute the same lambda name as real DEFMETHOD would
-          (named-lambda (fast-method ,name ,@qualifiers ,specializers)
-              (.pv. .next-method-call. ,@unspecialized-ll)
-            ,@decls
-            (declare (ignore .pv. .next-method-call.))
-            ;; Rebind arguments, asserting specialized types. (unchecked)
-            (let ,(mapcar (lambda (parameter specializer)
-                            `(,parameter (truly-the ,specializer ,parameter)))
-                   parameters specializers)
-              (declare ,@(mapcar (lambda (parameter specializer)
-                                   (declare (ignore specializer))
-                                   `(ignorable ,parameter))
-                                 parameters specializers))
-              ;; Fail at compile-time if any fancy slot access would happen, if compiled
-              ;; by the eventual implementation.
-              ;; (SETF SLOT-VALUE) is not a legal macro name, so transform it as a
-              ;; an ignorable function that uses a legal macro name.
-              (macrolet ,(mapcar (lambda (f)
-                                   `(,f (&rest args)
-                                        (declare (ignore args))
-                                        (error "can't use ~A in initial method" ',f)))
-                                 '(slot-boundp slot-value %set-slot-value call-next-method))
-                (flet (((setf slot-value) (&rest args) `(%set-slot-value ,@args)))
-                  (declare (inline (setf slot-value)) (ignorable #'(setf slot-value)))
-                  (block ,(fun-name-block-name name) ,@forms)))))
-          (sb-c:source-location))))))
-
 (define-source-context defmethod (name &rest stuff)
   (let ((arg-pos (position-if #'listp stuff)))
     (if arg-pos

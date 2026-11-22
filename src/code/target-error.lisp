@@ -12,8 +12,6 @@
 
 (in-package "SB-KERNEL")
 
-(declaim (global *type-system-initialized*))
-
 (defun decode-internal-error-args (sap trap-number &optional error-number)
   (let ((error-number (cond (error-number)
                             ((>= trap-number sb-vm:error-trap)
@@ -230,26 +228,6 @@ with that condition (or with no condition) will be returned."
   :metaclass-constructor make-condition-classoid
   :dd-type structure)
 
-(defstruct (condition-slot (:copier nil))
-  (name (missing-arg) :type symbol)
-  ;; list of all applicable initargs
-  (initargs (missing-arg) :type list)
-  ;; names of reader and writer functions
-  (readers (missing-arg) :type list)
-  (writers (missing-arg) :type list)
-  ;; true if :INITFORM was specified
-  (initform-p (missing-arg) :type (member t nil))
-  ;; the initform if :INITFORM was specified, otherwise NIL
-  (initform nil :type t)
-  ;; if this is a function, call it with no args to get the initform value
-  (initfunction (missing-arg) :type t)
-  ;; allocation of this slot, or NIL until defaulted
-  (allocation nil :type (member :instance :class nil))
-  ;; If ALLOCATION is :CLASS, this is a cons whose car holds the value
-  (cell nil :type (or cons null))
-  ;; slot documentation
-  (documentation nil :type (or string null)))
-
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (let ((condition-class (find-classoid 'condition)))
     (setf (condition-classoid-cpl condition-class)
@@ -298,47 +276,6 @@ with that condition (or with no condition) will be returned."
 ) ; EVAL-WHEN
 
 
-;;;; slots of CONDITION objects
-
-(defun find-slot-default (condition classoid slot &optional boundp)
-  (multiple-value-bind (value found) (find-slot-default-initarg classoid slot)
-    ;; When CLASSOID or a superclass has a default initarg for SLOT, use
-    ;; that.
-    (cond (found
-           value)
-          ;; Otherwise use the initform of SLOT, if there is one.
-          ((condition-slot-initform-p slot)
-           (let ((initfun (condition-slot-initfunction slot)))
-             (aver (functionp initfun))
-             (funcall initfun)))
-          ;; if we're computing SLOT-BOUNDP, return an unbound marker
-          (boundp sb-pcl:+slot-unbound+)
-          ;; if we're computing SLOT-VALUE, call SLOT-UNBOUND
-          (t
-           (let ((class (classoid-pcl-class classoid))
-                 (name (condition-slot-name slot)))
-             (values (slot-unbound class condition name)))))))
-
-(defun find-slot-default-initarg (classoid slot)
-  (let ((initargs (condition-slot-initargs slot))
-        (cpl (condition-classoid-cpl classoid)))
-    (dolist (classoid cpl)
-      (let ((direct-default-initargs
-              (condition-classoid-direct-default-initargs classoid)))
-        (dolist (initarg initargs)
-          (let ((initfunction (third (assoc initarg direct-default-initargs))))
-            (when initfunction
-              (return-from find-slot-default-initarg
-                (values (funcall initfunction) t)))))))
-    (values nil nil)))
-
-(defun find-condition-class-slot (condition-class slot-name)
-  (dolist (sclass
-           (condition-classoid-cpl condition-class))
-    (dolist (slot (condition-classoid-slots sclass))
-      (when (eq (condition-slot-name slot) slot-name)
-        (return-from find-condition-class-slot slot)))))
-
 ;;;; MAKE-CONDITION
 
 ;;; Pre-scan INITARGS to see whether any are stack-allocated.
@@ -374,11 +311,15 @@ with that condition (or with no condition) will be returned."
              :format-control "~S does not designate a condition class."
              :format-arguments (list designator)))
     (flet ((stream-err-p (layout)
-             (let ((stream-err-layout (load-time-value (find-layout 'stream-error))))
+             (let ((stream-err-layout (classoid-layout
+                          (classoid-cell-classoid
+                           #.(find-classoid-cell 'stream-error :create t)))))
                (or (eq layout stream-err-layout)
                    (find stream-err-layout (layout-inherits layout)))))
            (type-err-p (layout)
-             (let ((type-err-layout (load-time-value (find-layout 'type-error))))
+             (let ((type-err-layout (classoid-layout
+                          (classoid-cell-classoid
+                           #.(find-classoid-cell 'type-error :create t)))))
                (or (eq layout type-err-layout)
                    (find type-err-layout (layout-inherits layout)))))
            ;; avoid full calls to STACK-ALLOCATED-P here
@@ -466,21 +407,18 @@ with that condition (or with no condition) will be returned."
     (dolist (cslot (condition-classoid-class-slots classoid))
       (loop for (key value) on initargs by #'cddr
             when (memq key (condition-slot-initargs cslot))
-            do (setf (car (condition-slot-cell cslot)) value)
+            do (setf (cdr (condition-slot-place cslot)) value)
                (return)
-            finally
-            (multiple-value-bind (value found)
-                (find-slot-default-initarg classoid cslot)
-              (when found
-                (setf (car (condition-slot-cell cslot)) value)))))
+            finally (let ((default (condition-slot-default cslot)))
+                      (when default
+                        (setf (cdr (condition-slot-place cslot)) (funcall default))))))
 
-    ;; Default any slots with non-constant defaults now.
+    ;; Default any instance slots that no initarg set.
     (dolist (hslot (condition-classoid-hairy-slots classoid))
       (when (dolist (initarg (condition-slot-initargs hslot) t)
               (unless (unbound-marker-p (getf initargs initarg sb-pcl:+slot-unbound+))
                 (return nil)))
-        (push (cons (condition-slot-name hslot)
-                    (find-slot-default condition classoid hslot))
+        (push (cons (condition-slot-place hslot) (funcall (condition-slot-default hslot)))
               (condition-assigned-slots condition))))
 
     #+sb-devel
@@ -500,34 +438,11 @@ with that condition (or with no condition) will be returned."
 
 ;;;; DEFINE-CONDITION
 
-(define-load-time-global *define-condition-hooks* nil)
-
+(eval-when (:compile-toplevel :load-toplevel :execute)
 (defun %set-condition-report (name report)
   (setf (condition-classoid-report (find-classoid name))
         report))
 
-;;; Early definitions of slot accessor creators.
-;;;
-;;; Slot accessors must be generic functions, but ANSI does not seem
-;;; to specify any of them, and we cannot support it before end of
-;;; warm init. So we use ordinary functions inside SBCL, and switch to
-;;; GFs only at the end of building.
-(declaim (notinline install-condition-slot-reader
-                    install-condition-slot-writer))
-(defun install-condition-slot-reader (name condition slot-name)
-  (declare (ignore condition))
-  (setf (fdefinition name)
-        (set-closure-name
-         (lambda (condition) (condition-slot-value condition slot-name))
-         t
-         `(condition-slot-reader ,name))))
-(defun install-condition-slot-writer (name condition slot-name)
-  (declare (ignore condition))
-  ;; Builtin condition types don't need writer functions.
-  ;; It'll be allowed post-build - if you must - when this function gets redefined.
-  (error "Won't make a condition-slot-writer for ~S ~S" name slot-name))
-
-(eval-when (:compile-toplevel :load-toplevel :execute)
 (defun %%compiler-define-condition (name direct-supers layout readers writers)
   (declare (notinline find-classoid))
   (preinform-compiler-about-class-type name nil)
@@ -541,11 +456,6 @@ with that condition (or with no condition) will be returned."
           (mapcar #'find-classoid direct-supers))
     (cond ((not old-layout)
            (register-layout layout))
-          ((not *type-system-initialized*)
-           (setf (layout-classoid old-layout) class)
-           (setq layout old-layout)
-           (unless (eq (classoid-layout class) layout)
-             (register-layout layout)))
           ((warn-if-altered-layout  "current"
                                     old-layout
                                     "new"
@@ -569,11 +479,10 @@ with that condition (or with no condition) will be returned."
    'condition name
    (lambda ()
      (%%compiler-define-condition name direct-supers layout readers writers))))
-) ; EVAL-WHEN
 
 (defun %define-condition (name parent-types layout slots
                           direct-default-initargs all-readers all-writers
-                          source-location &optional documentation)
+                          source-location)
   (call-with-defining-class
    'condition name
    (lambda ()
@@ -581,50 +490,9 @@ with that condition (or with no condition) will be returned."
      (let ((classoid (find-classoid name)))
        (when source-location
          (setf (classoid-source-location classoid) source-location))
-       (setf (condition-classoid-slots classoid) slots
-             (condition-classoid-direct-default-initargs classoid) direct-default-initargs
-             (documentation name 'type) documentation)
-
-       (dolist (slot slots)
-         ;; Set up reader and writer functions.
-         (let ((slot-name (condition-slot-name slot)))
-           (dolist (reader (condition-slot-readers slot))
-             (install-condition-slot-reader reader name slot-name))
-           (dolist (writer (condition-slot-writers slot))
-             (install-condition-slot-writer writer name slot-name))))
-
-       ;; Compute effective slots and set up the class and hairy slots
-       ;; (subsets of the effective slots.)
-       (setf (condition-classoid-class-slots classoid) '()
-             (condition-classoid-hairy-slots classoid) '())
-       (let ((eslots (compute-effective-slots classoid))
-             (e-def-initargs
-              (reduce #'append
-                      (mapcar #'condition-classoid-direct-default-initargs
-                              (condition-classoid-cpl classoid)))))
-         (dolist (slot eslots)
-           (ecase (condition-slot-allocation slot)
-             (:class
-              (unless (condition-slot-cell slot)
-                (setf (condition-slot-cell slot)
-                      (list (if (condition-slot-initform-p slot)
-                                (let ((initfun (condition-slot-initfunction slot)))
-                                  (aver (functionp initfun))
-                                  (funcall initfun))
-                                sb-pcl:+slot-unbound+))))
-              (push slot (condition-classoid-class-slots classoid)))
-             ((:instance nil)
-              (setf (condition-slot-allocation slot) :instance)
-              ;; FIXME: isn't this "always hairy"?
-              (when (or (functionp (condition-slot-initfunction slot))
-                        (dolist (initarg (condition-slot-initargs slot) nil)
-                          (when (functionp (third (assoc initarg e-def-initargs)))
-                            (return t))))
-                (push slot (condition-classoid-hairy-slots classoid)))))))
-       (when *type-system-initialized*
-         (dolist (fun *define-condition-hooks*)
-           (funcall fun classoid))))))
+       (sb-pcl::ensure-condition-class classoid slots direct-default-initargs))))
   name)
+) ; EVAL-WHEN
 
 (defmacro define-condition (name (&rest parent-types) (&rest slot-specs)
                                  &body options)
@@ -702,17 +570,16 @@ with that condition (or with no condition) will be returned."
 
               (all-readers (readers))
               (all-writers (writers))
-              (slots `(make-condition-slot
-                       :name ',slot-name
-                       :initargs ',(initargs)
-                       :readers ',(readers)
-                       :writers ',(writers)
-                       :initform-p ',initform-p
-                       :documentation ',documentation
-                       :initform ,(when initform-p `',initform)
-                       :initfunction ,(when initform-p
-                                        `#'(lambda () ,initform))
-                       :allocation ',allocation))))))
+              ;; a direct slot of its CONDITION-CLASS
+              (slots `(list :name ',slot-name
+                            :initargs ',(initargs)
+                            :readers ',(readers)
+                            :writers ',(writers)
+                            ,@(when initform-p
+                                `(:initform ',initform
+                                  :initfunction ,(condition-initfunction initform)))
+                            :allocation ',allocation
+                            :documentation ',documentation))))))
 
       (dolist (option options)
         (unless (consp option)
@@ -731,7 +598,7 @@ with that condition (or with no condition) will be returned."
                             `((funcall #',arg condition stream)))))))
           (:default-initargs
            (doplist (initarg initform) (rest option)
-             (push ``(,',initarg ,',initform ,#'(lambda () ,initform))
+             (push ``(,',initarg ,',initform ,,(condition-initfunction initform))
                    direct-default-initargs)))
           (t
            (error "unknown option: ~S" (first option)))))
@@ -739,62 +606,27 @@ with that condition (or with no condition) will be returned."
       ;; Maybe kill docstring, but only under the cross-compiler.
       #+(and (not sb-doc) sb-xc-host) (setq documentation nil)
       `(progn
-         ,@(when *top-level-form-p*
-             ;; Avoid dumping uninitialized layouts, for sb-fasl::dump-layout
-             `((eval-when (:compile-toplevel)
-                 (%compiler-define-condition ',name ',parent-types ,layout
-                                             ',(all-readers) ',(all-writers)))))
-         (%define-condition ',name
-                            ',parent-types
-                            ,(if *top-level-form-p*
-                                 layout
-                                 `(find-condition-layout ',name ',parent-types))
-                            (list ,@(slots))
-                            (list ,@direct-default-initargs)
-                            ',(all-readers)
-                            ',(all-writers)
-                            (sb-c:source-location)
-                            ,@(and documentation
-                                   `(,documentation)))
-         ;; This needs to be after %DEFINE-CONDITION in case :REPORT
-         ;; is a lambda referring to condition slot accessors:
-         ;; they're not proclaimed as functions before it has run if
-         ;; we're under EVAL or loaded as source.
-         (%set-condition-report ',name ,report)
+         ,@(condition-definition-forms
+            name
+            ;; Avoid dumping uninitialized layouts, for sb-fasl::dump-layout
+            (when *top-level-form-p*
+              `((eval-when (:compile-toplevel)
+                  (%compiler-define-condition ',name ',parent-types ,layout
+                                              ',(all-readers) ',(all-writers)))))
+            `(%define-condition ',name
+                                ',parent-types
+                                ,(if *top-level-form-p*
+                                     layout
+                                     `(find-condition-layout ',name ',parent-types))
+                                (list ,@(slots))
+                                (list ,@direct-default-initargs)
+                                ',(all-readers)
+                                ',(all-writers)
+                                (sb-c:source-location))
+            report)
+         ;; (a call: EVAL would compile SETF's expansion)
+         (funcall #'(setf documentation) ,documentation ',name 'type)
          ',name))))
-
-;;; Compute the effective slots of CLASS, copying inherited slots and
-;;; destructively modifying direct slots.
-;;;
-;;; FIXME: It'd be nice to explain why it's OK to destructively modify
-;;; direct slots. Presumably it follows from the semantics of
-;;; inheritance and redefinition of conditions, but finding the cite
-;;; and documenting it here would be good. (Or, if this is not in fact
-;;; ANSI-compliant, fixing it would also be good.:-)
-(defun compute-effective-slots (class)
-  (collect ((res (copy-list (condition-classoid-slots class))))
-    (dolist (sclass (cdr (condition-classoid-cpl class)))
-      (dolist (sslot (condition-classoid-slots sclass))
-        (let ((found (find (condition-slot-name sslot) (res)
-                           :key #'condition-slot-name)))
-          (cond (found
-                 (setf (condition-slot-initargs found)
-                       (union (condition-slot-initargs found)
-                              (condition-slot-initargs sslot)))
-                 (unless (condition-slot-initform-p found)
-                   (setf (condition-slot-initform-p found)
-                         (condition-slot-initform-p sslot))
-                   (setf (condition-slot-initform found)
-                         (condition-slot-initform sslot))
-                   (setf (condition-slot-initfunction found)
-                         (condition-slot-initfunction sslot)))
-                 (unless (condition-slot-allocation found)
-                   (setf (condition-slot-allocation found)
-                         (condition-slot-allocation sslot))))
-                (t
-                 (res (copy-structure sslot)))))))
-    (res)))
-
 
 
 ;;;; various CONDITIONs specified by ANSI
@@ -887,6 +719,22 @@ with that condition (or with no condition) will be returned."
                (decode-type-error-context (type-error-context condition)
                                           type))))))
 
+(defmethod print-object ((condition type-error) stream)
+  (if (and *print-escape*
+           (slot-boundp condition 'expected-type)
+           (slot-boundp condition 'datum))
+      (flet ((maybe-string (thing)
+               (ignore-errors
+                 (write-to-string thing :lines 1 :readably nil :array nil :pretty t))))
+        (let ((type (maybe-string (type-error-expected-type condition)))
+              (datum (maybe-string (type-error-datum condition))))
+          (if (and type datum)
+              (print-unreadable-object (condition stream :type t)
+                (format stream "~@<expected-type: ~A ~_datum: ~A~:@>"
+                        type datum))
+              (call-next-method))))
+      (call-next-method)))
+
 ;;; not specified by ANSI, but too useful not to have around.
 (define-condition simple-style-warning (simple-condition style-warning) ())
 (define-condition simple-type-error (simple-condition type-error) ())
@@ -925,6 +773,11 @@ with that condition (or with no condition) will be returned."
 
 (define-condition cell-error (error)
   ((name :reader cell-error-name :initarg :name)))
+(defmethod print-object ((condition cell-error) stream)
+  (if (and *print-escape* (slot-boundp condition 'name))
+      (print-unreadable-object (condition stream :type t :identity t)
+        (princ (cell-error-name condition) stream))
+      (call-next-method)))
 
 (define-condition values-list-argument-error (type-error)
   ()
@@ -1183,6 +1036,20 @@ with that condition (or with no condition) will be returned."
          (:function
           (format stream "Function ~S" data)))))))
 
+(defmethod print-object :around ((o reference-condition) s)
+  (call-next-method)
+  (unless (or *print-escape* *print-readably*)
+    (when (and *print-condition-references*
+               (reference-condition-references o))
+      (format s "~&See also:~%")
+      (pprint-logical-block (s nil :per-line-prefix "  ")
+        (do* ((rs (reference-condition-references o) (cdr rs))
+              (r (car rs) (car rs)))
+             ((null rs))
+          (print-reference r s)
+          (unless (null (cdr rs))
+            (terpri s)))))))
+
 (define-condition simple-reference-error (reference-condition simple-error)
   ())
 
@@ -1198,7 +1065,7 @@ with that condition (or with no condition) will be returned."
 ;; Nor do we cite section 3.2.2.3 as the governing prohibition.
 (defun report-duplicate-definition (condition stream)
   (format stream "~@<Duplicate definition for ~S found in one file.~@:>"
-          (slot-value condition 'name)))
+          (duplicate-definition-name condition)))
 
 (define-condition duplicate-definition (reference-condition warning)
   ((name :initarg :name :reader duplicate-definition-name))
@@ -1209,10 +1076,7 @@ with that condition (or with no condition) will be returned."
 ;; so instead there is a new condition for the softer variant, which does not
 ;; inherit from the former.
 (define-condition same-file-redefinition-warning (style-warning)
-  ;; Slot readers aren't proper generic functions until CLOS is built,
-  ;; so this doesn't get a reader because you can't pick the same name,
-  ;; and it wouldn't do any good to pick a different name that nothing knows.
-  ((name :initarg :name))
+  ((name :initarg :name :reader duplicate-definition-name))
   (:report report-duplicate-definition))
 
 (define-condition constant-modified (reference-condition warning)
@@ -2480,7 +2344,7 @@ you did not expect to see this message, please report it."
                   (error "no REPORT? shouldn't happen!"))
               object stream))
     ((and (typep object 'simple-condition)
-          (condition-slot-value object 'format-control))
+          (slot-value object 'format-control))
      (print-unreadable-object (object stream :type t :identity t)
        (write (simple-condition-format-control object)
               :stream stream :lines 1)))

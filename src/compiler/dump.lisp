@@ -449,6 +449,16 @@
 
 ;;;; main entries to object dumping
 
+#+sb-xc-host
+(progn
+;;; Dumps an object the dumper otherwise wouldn't and returns true, or
+;;; returns false.
+(defvar *xc-dump-object* nil)
+;;; A constant dumped by calling FUNCTION on the fasl-output, which leaves
+;;; its value on the stack (bridge-dump.lisp)
+(cl:defstruct (deferred-dump (:constructor make-deferred-dump (function)) (:copier nil))
+  (function nil :type function :read-only t)))
+
 ;;; This function deals with dumping objects that are complex enough
 ;;; so that we want to cache them in the table, rather than repeatedly
 ;;; dumping them. If the object is in the EQ-TABLE, then we push it,
@@ -462,6 +472,10 @@
     (cond ((fixnump index)
            (dump-push index file))
           ((cdr-similarity-p index file))
+          #+sb-xc-host
+          ((deferred-dump-p x) (funcall (deferred-dump-function x) file))
+          #+sb-xc-host
+          ((and *xc-dump-object* (funcall *xc-dump-object* x file)))
           (t
            (typecase x
              (symbol (dump-symbol x file))
@@ -572,6 +586,8 @@
          (if x
              (dump-non-immediate-object x file)
              (dump-fop 'fop-empty-list file)))
+        #+sb-xc-host
+        ((unbound-marker-p x) (dump-fop 'fop-misc-trap file)) ; (the target's)
         ((symbolp x)
          (if (eq x t)
              (dump-fop 'fop-truth file)
@@ -1326,6 +1342,19 @@
   (dump-fop 'fop-alter-code file offset)
   (values))
 
+#+sb-xc-host
+(defun entry-closure-template (component entry)
+  (let* ((xep (find entry (component-lambdas component) :key #'leaf-info))
+         (template (and xep (getf (functional-plist (functional-entry-fun xep))
+                                  'closure-template))))
+    (when template
+      (cons (car template)
+            (mapcar (lambda (what)
+                      (or (and (lambda-var-p what) (not (lambda-var-indirect what))
+                               (position (leaf-source-name what) (cdr template)))
+                          (bug "~S closes over ~S" (car template) what)))
+                    (environment-closure (get-lambda-environment xep)))))))
+
 ;;; Dump the code, constants, etc. for component.
 (defun fasl-dump-component (component assembly file)
   (declare (type component component))
@@ -1349,25 +1378,23 @@
         ;; When cross compiling, if the entry is a DEFUN, then we also
         ;; dump a FOP-FSET so that the cold loader can instantiate the
         ;; definition at cold-load time, allowing forward references
-        ;; to functions in top-level forms. If the entry is a
-        ;; DEFMETHOD, we dump a FOP-MSET so that the cold loader
-        ;; recognizes the method definition.
+        ;; to functions in top-level forms.
         #+sb-xc-host
-        (let ((name (entry-info-name entry)))
-          (cond ((legal-fun-name-p name)
+        (let ((name (entry-info-name entry))
+              (template (entry-closure-template component entry)))
+          (cond (template
+                 ;; the host braid refers to it by its key and genesis makes its
+                 ;; closures
+                 (dump-object 'sb-fasl::cold-bridge-op file)
+                 (dump-object :function file)
+                 (dump-object (car template) file)
+                 (dump-object (cdr template) file)
+                 (dump-push entry-handle file)
+                 (dump-fop 'fop-funcall-for-effect file 4))
+                ((legal-fun-name-p name)
                  (dump-object name file)
                  (dump-push entry-handle file)
-                 (dump-fop 'fop-fset file))
-                ((and (listp name)
-                      (eq (first name) 'sb-pcl::fast-method))
-                 (let ((method (second name))
-                       (qualifiers (butlast (cddr name)))
-                       (specializers (first (last name))))
-                   (dump-object method file)
-                   (dump-object qualifiers file)
-                   (dump-object specializers file)
-                   (dump-push entry-handle file)
-                   (dump-fop 'fop-mset file)))))
+                 (dump-fop 'fop-fset file))))
         (setf (gethash entry (fasl-output-entry-table file)) entry-handle)
         (let ((old (gethash entry (fasl-output-patch-table file))))
           (when old
@@ -1453,6 +1480,7 @@
                     (layout-classoid obj)))
   ;; STANDARD-OBJECT could in theory be dumpable, but nothing else,
   ;; because all its subclasses can evolve to have new layouts.
+  #-sb-xc-host
   (aver (not (logtest (layout-flags obj) +pcl-object-layout-flag+)))
   (let ((name (layout-classoid-name obj)))
     ;; Q: Shouldn't we aver that NAME is the proper name for its classoid?
@@ -1480,7 +1508,7 @@
   (let ((circ (fasl-output-circularity-table file)))
     (dolist (slot-name slot-names)
       (if (slot-boundp object slot-name)
-          (let* ((value (slot-value object slot-name))
+          (let* ((value (cl:slot-value object slot-name))
                  (ref (gethash value circ)))
             (cond (ref
                    (push (make-circularity :type :slot-set
@@ -1495,7 +1523,7 @@
                    (sub-dump-object value file))))
           (dump-fop 'fop-misc-trap file))
       (sub-dump-object slot-name file)))
-  (sub-dump-object (class-name (class-of object)) file)
+  (sub-dump-object (cl:class-name (cl:class-of object)) file)
   (dump-fop 'fop-instance file (length slot-names)))
 
 ;;;; code coverage

@@ -1,6 +1,5 @@
-;;;; Compile the fundamental system sources (not CLOS, and possibly
-;;;; not some other warm-load-only stuff like DESCRIBE) to produce
-;;;; object files.
+;;;; Compile the fundamental system sources (not warm-load-only stuff
+;;;; like DESCRIBE) to produce object files.
 
 ;;;; This software is part of the SBCL system. See the README file for
 ;;;; more information.

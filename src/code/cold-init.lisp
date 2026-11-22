@@ -47,12 +47,13 @@
 
 (defun !c-runtime-noinform-p () (/= (extern-alien "lisp_startup_options" char) 0))
 
-;;; Allows the SIGNAL function to be called early.
+;;; Allows SIGNAL, WARN and ERROR to be called early.
 (defun !signal-function-cold-init ()
-  #+sb-devel
-  (progn
-    (setq *break-on-signals* nil)
-    (setq sb-kernel::*current-error-depth* 0))
+  (setq *break-on-signals* nil)
+  (setq sb-kernel::**initial-handler-clusters** (list nil))
+  (setq sb-kernel::*current-error-depth* 0)
+  (setq sb-kernel:*maximum-error-depth* 10)
+  #+sb-devel (setq sb-kernel::*check-type-error-consistency* nil)
   (setq sb-debug:*stack-top-hint* nil))
 
 (defun !printer-control-init ()
@@ -134,8 +135,6 @@
   #+sb-show (setq */show* t)
   (setq sb-vm::*immobile-codeblob-tree* nil
         sb-vm::*dynspace-codeblob-tree* nil)
-  (setq sb-kernel::*defstruct-hooks* '(sb-kernel::!bootstrap-defstruct-hook)
-        sb-kernel::*struct-access-fragments-delayed* nil)
   (let ((stream (!make-cold-stderr-stream)))
     (setq *error-output* stream
           *standard-output* stream
@@ -169,8 +168,9 @@
   ;; not after the core is produced: anything in *THREAD-LOCAL-SPECIALS* must
   ;; have its initialization form evaluable.  This is surely fine for constants
   ;; but not as clear for *HANDLER-CLUSTERS* which takes its value from
-  ;; **INITIAL-HANDLER-CLUSTERS**. As it happens, we're ok, but that's just one
-  ;; example, so sometimes you have to be careful with DEFINE-THREAD-LOCAL.
+  ;; **INITIAL-HANDLER-CLUSTERS**, so !SIGNAL-FUNCTION-COLD-INIT sets that.
+  ;; It's just one example, so sometimes you have to be careful with
+  ;; DEFINE-THREAD-LOCAL.
   (sb-thread::init-main-thread)
 
   (show-and-call !hash-table-cold-init)
@@ -226,15 +226,13 @@
   (show-and-call !policy-cold-init-or-resanify)
   (/show0 "back from !POLICY-COLD-INIT-OR-RESANIFY")
 
-  ;; Must be done before toplevel forms are invoked
-  ;; because a toplevel defstruct will need to add itself
-  ;; to the subclasses of STRUCTURE-OBJECT.
+  ;; Genesis writes STRUCTURE-OBJECT's layout without a DD, which
+  ;; toplevel DEFSTRUCTs need.
   (show-and-call sb-kernel::!set-up-structure-object-class)
 
   (unless (!c-runtime-noinform-p)
     (write `("Length(TLFs)=" ,(length *!cold-toplevels*)) :escape nil))
 
-  (setq sb-pcl::*!docstrings* nil) ; needed before any documentation is set
   (setq sb-c::*queued-proclaims* nil) ; needed before any proclaims are run
   (setq *code-coverage-info* ; needed to note / record code coverage
         (cons (make-hash-table :test 'equal :synchronized t)
@@ -320,8 +318,6 @@
 
   (show-and-call float-cold-init-or-reinit)
 
-  (show-and-call !class-finalize)
-
   ;; The reader and printer are initialized very late, so that they
   ;; can do hairy things like invoking the compiler as part of their
   ;; initialization.
@@ -355,6 +351,8 @@
   (/show0 "enabling GC")
   (setq *gc-inhibit* nil)
   #+sb-thread (finalizer-thread-start)
+
+  (sb-pcl::!finish-genesis-braid)
 
   ;; The show is on.
   (/show0 "going into toplevel loop")

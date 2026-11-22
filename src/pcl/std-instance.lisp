@@ -1,5 +1,6 @@
 ;;;; Standard and funcallable instances: allocating them, and their slots'
-;;;; tables and accessor method functions
+;;;; tables and accessor method functions, which braid.lisp needs to boot
+;;;; the meta-braid before slots-boot.lisp loads
 
 ;;;; This software is part of the SBCL system. See the README file for
 ;;;; more information.
@@ -65,12 +66,12 @@
       (sb-sys:with-pinned-objects (fin)
         (setf (sb-vm::compact-fsc-instance-hash fin) 32-bit-hash)))
     (setf (%funcallable-instance-fun fin)
-          (lambda (&rest args)
+          (template-lambda (unset-funcallable-instance-function) (fin) (&rest args)
             (declare (ignore args))
             (error-no-implementation-function fin)))
     fin))
 
-;;;; from slots-boot.lisp
+;;;; accessor method functions
 
 (defun make-optimized-std-reader-method-function
     (fsc-p slotd slot-name location)
@@ -78,7 +79,7 @@
    (etypecase location
      (fixnum
       (if fsc-p
-          (lambda (instance)
+          (template-lambda (reader :fsc) (location slot-name) (instance)
             (check-obsolete-instance instance)
             (let ((value (clos-slots-ref (fsc-instance-slots instance)
                                          location)))
@@ -86,7 +87,7 @@
                   (values
                    (slot-unbound (class-of instance) instance slot-name))
                   value)))
-          (lambda (instance)
+          (template-lambda (reader :std) (location slot-name) (instance)
             (check-obsolete-instance instance)
             (let ((value (clos-slots-ref (std-instance-slots instance)
                                          location)))
@@ -122,7 +123,7 @@
                                   (setf (clos-slots-ref (fsc-instance-slots instance)
                                                         location)
                                         nv))
-                                (lambda (nv instance)
+                                (template-lambda (writer :fsc) (location) (nv instance)
                                   (check-obsolete-instance instance)
                                   (setf (clos-slots-ref (fsc-instance-slots instance)
                                                         location)
@@ -132,7 +133,7 @@
                                   (setf (clos-slots-ref (std-instance-slots instance)
                                                         location)
                                         nv))
-                                (lambda (nv instance)
+                                (template-lambda (writer :std) (location) (nv instance)
                                   (check-obsolete-instance instance)
                                   (setf (clos-slots-ref (std-instance-slots instance)
                                                         location)
@@ -182,11 +183,11 @@
   (set-fun-name
    (etypecase location
      (fixnum (if fsc-p
-                 (lambda (instance)
+                 (template-lambda (boundp :fsc) (location) (instance)
                    (check-obsolete-instance instance)
                    (not (unbound-marker-p (clos-slots-ref (fsc-instance-slots instance)
                                                           location))))
-                 (lambda (instance)
+                 (template-lambda (boundp :std) (location) (instance)
                    (check-obsolete-instance instance)
                    (not (unbound-marker-p (clos-slots-ref (std-instance-slots instance)
                                                           location))))))
@@ -204,12 +205,12 @@
   (set-fun-name
    (etypecase location
      (fixnum (if fsc-p
-                 (lambda (instance)
+                 (template-lambda (makunbound :fsc) (location) (instance)
                    (check-obsolete-instance instance)
                    (setf (clos-slots-ref (fsc-instance-slots instance) location)
                          +slot-unbound+)
                    instance)
-                 (lambda (instance)
+                 (template-lambda (makunbound :std) (location) (instance)
                    (check-obsolete-instance instance)
                    (setf (clos-slots-ref (std-instance-slots instance) location)
                          +slot-unbound+)
@@ -286,7 +287,15 @@
            (cdr probe)))))
 
 ;;; TODO: this should just be a call to MAKE-HASH-BASED-SLOT-MAPPER.
-(defun make-slot-table (class slots &optional bootstrap)
+;;; (The meta-braid passes its early slot definitions' readers.)
+(defun make-slot-table (class slots
+                        &optional (name-of #'slot-definition-name)
+                                  (location-of
+                                   (lambda (slot)
+                                     (and (std-class-p class)
+                                          (slot-accessor-std-p slot 'all)
+                                          (slot-definition-location slot))))
+                                  (info-of #'slot-definition-info))
   (unless slots
     ;; *** If changing this empty table value to something else,
     ;;     be sure to make a similar change to MAKE-COLD-LAYOUT in
@@ -302,22 +311,11 @@
              (let ((index (rem (symbol-hash name) n)))
                (setf (svref vector index)
                      (acons name
-                            (cons (when (or bootstrap
-                                            (and (std-class-p class)
-                                                 (slot-accessor-std-p slot 'all)))
-                                    (if bootstrap
-                                        (early-slot-definition-location slot)
-                                        (slot-definition-location slot)))
-                                  (the slot-info
-                                    (if bootstrap
-                                        (early-slot-definition-info slot)
-                                        (slot-definition-info slot))))
+                            (cons (funcall location-of slot)
+                                  (the slot-info (funcall info-of slot)))
                             (svref vector index))))))
-      (if (eq 'complete **boot-state**)
-          (dolist (slot slots)
-            (add-to-vector (slot-definition-name slot) slot))
-          (dolist (slot slots)
-            (add-to-vector (early-slot-definition-name slot) slot))))
+      (dolist (slot slots)
+        (add-to-vector (funcall name-of slot) slot)))
     ;; The VECTOR as computed above implements a hash table with chaining.
     ;; Rather than store chains using cons cells, chains can be stored in the
     ;; vector itself at the end, with the table entry pointing to another

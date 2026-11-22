@@ -221,6 +221,13 @@
   (assert (definition-source-pathname
            (first (find-definition-sources-by-name 'or :method-combination)))))
 
+(with-test (:name (:system-class :source) :skipped-on :no-source-locs)
+  (dolist (name '(t stream sequence condition structure-object class))
+    (assert (sb-pcl::definition-source (find-class name))))
+  (assert (sb-c:definition-source-location-namestring
+           (sb-pcl::definition-source
+            (first (sb-mop:class-direct-slots (find-class 'class)))))))
+
 (defun definition-source-text (name type)
   (let* ((source (car (find-definition-sources-by-name name type)))
          (*features* (append *features* sb-impl:+internal-features+))

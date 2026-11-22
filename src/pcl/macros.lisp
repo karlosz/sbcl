@@ -26,8 +26,11 @@
 
 (in-package "SB-PCL")
 
-(define-load-time-global *optimize-speed*
-  '(optimize (speed 3) (safety 0) (sb-ext:inhibit-warnings 3) (debug 0)))
+;;; Spliced as the files that use it are read, on the host: what the host
+;;; knows, until the cross-compiler compiles this file
+(eval-when (:compile-toplevel :load-toplevel :execute)
+(defparameter *optimize-speed*
+  '(optimize (speed 3) (safety 0) #-sb-xc-host (sb-ext:inhibit-warnings 3) (debug 0))))
 
 (declaim (declaration
           ;; These nonstandard declarations seem to be used privately
@@ -56,20 +59,15 @@
                              ~/sb-ext:print-symbol-with-prefix/.~@:>"
                      (sb-kernel::cell-error-name condition)))))
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (defvar *create-classes-from-internal-structure-definitions-p* t))
-(declaim (always-bound *create-classes-from-internal-structure-definitions-p*))
-
 (declaim (ftype function ensure-non-standard-class))
 (defun find-class-from-cell (symbol cell &optional (errorp t))
   (or (when cell
         (or (classoid-cell-pcl-class cell)
-            (when *create-classes-from-internal-structure-definitions-p*
-              (let ((classoid (classoid-cell-classoid cell)))
-                (when (and classoid
-                           (or (condition-classoid-p classoid)
-                               (defstruct-classoid-p classoid)))
-                  (ensure-non-standard-class symbol classoid))))))
+            (let ((classoid (classoid-cell-classoid cell)))
+              (when (and classoid
+                         (or (condition-classoid-p classoid)
+                             (defstruct-classoid-p classoid)))
+                (ensure-non-standard-class symbol classoid)))))
 
       (progn
         (check-class-name symbol)
@@ -89,8 +87,7 @@
   (declare (ignore environment))
   (if (and (constantp symbol)
            (legal-class-name-p (setf symbol (constant-form-value symbol)))
-           (constantp errorp)
-           (member **boot-state** '(braid complete)))
+           (constantp errorp))
       (let ((errorp (not (null (constant-form-value errorp))))
             (cell (make-symbol "CLASSOID-CELL")))
         `(let ((,cell ,(find-classoid-cell symbol :create t)))
@@ -112,14 +109,10 @@
     (let ((cell (find-classoid-cell name :create new-value)))
       (cond (new-value
              (setf (classoid-cell-pcl-class cell) new-value)
-             (when (eq **boot-state** 'complete)
-               (let ((classoid (class-classoid new-value)))
-                 (setf (find-classoid name) classoid))))
+             (setf (find-classoid name) (class-classoid new-value)))
             (cell
              (%clear-classoid name cell)))
-      (when (or (eq **boot-state** 'complete)
-                (eq **boot-state** 'braid))
-        (update-ctors 'setf-find-class :class new-value :name name))
+      (update-ctors 'setf-find-class :class new-value :name name)
       new-value)))
 
 (flet ((call-gf (gf-nameize object slot-name env &optional newval)

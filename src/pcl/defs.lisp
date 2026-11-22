@@ -23,21 +23,6 @@
 
 (in-package "SB-PCL")
 
-;;; (These are left over from the days when PCL was an add-on package
-;;; for a pre-CLOS Common Lisp. They shouldn't happen in a normal
-;;; build, of course, but they might happen if someone is experimenting
-;;; and debugging, and it's probably worth complaining if they do,
-;;; so we've left 'em in.)
-(when (eq **boot-state** 'complete)
-  (error "Trying to load (or compile) PCL in an environment in which it~%~
-          has already been loaded. This doesn't work, you will have to~%~
-          get a fresh lisp (reboot) and then load PCL."))
-(when **boot-state**
-  (cerror "Try loading (or compiling) PCL anyways."
-          "Trying to load (or compile) PCL in an environment in which it~%~
-           has already been partially loaded. This may not work, you may~%~
-           need to get a fresh lisp (reboot) and then load PCL."))
-
 ;;;; type specifier hackery
 
 ;;; internal to this file
@@ -59,8 +44,7 @@
            (when (symbolp specl)
              ;;maybe (or (find-class specl nil) (ensure-class specl)) instead?
              (setq specl (find-class specl)))
-           (or (not (eq **boot-state** 'complete))
-               (specializerp specl)))
+           (specializerp specl))
          (specializer-type specl))
         (t
          (error "~S is neither a type nor a specializer." specl))))
@@ -97,8 +81,7 @@
                (let ((type (specializer-type class)))
                  (ensure-list type))
                `(,type))))
-        ((or (not (eq **boot-state** 'complete))
-             (specializerp type))
+        ((specializerp type)
          (specializer-type type))
         (t
          (error "~S is not a type." type))))
@@ -127,28 +110,23 @@
 (defun *subtypep (type1 type2)
   (if (equal type1 type2)
       (values t t)
-      (if (eq **boot-state** 'early)
-          (values (eq type1 type2) t)
-          (let ((*in-*subtypep* t))
-            (setq type1 (*normalize-type type1))
-            (setq type2 (*normalize-type type2))
-            (case (car type2)
-              (not
-               (values nil nil)) ; XXX We should improve this.
-              (and
-               (values nil nil)) ; XXX We should improve this.
-              ((eql wrapper-eq class-eq class)
-               (multiple-value-bind (app-p maybe-app-p)
-                   (specializer-applicable-using-type-p type2 type1)
-                 (values app-p (or app-p (not maybe-app-p)))))
-              (t
-               (subtypep (convert-to-system-type type1)
-                         (convert-to-system-type type2))))))))
+      (let ((*in-*subtypep* t))
+        (setq type1 (*normalize-type type1))
+        (setq type2 (*normalize-type type2))
+        (case (car type2)
+          (not
+           (values nil nil)) ; XXX We should improve this.
+          (and
+           (values nil nil)) ; XXX We should improve this.
+          ((eql wrapper-eq class-eq class)
+           (multiple-value-bind (app-p maybe-app-p)
+               (specializer-applicable-using-type-p type2 type1)
+             (values app-p (or app-p (not maybe-app-p)))))
+          (t
+           (subtypep (convert-to-system-type type1)
+                     (convert-to-system-type type2)))))))
 
-(defun make-class-symbol (class-name)
-  (pcl-symbolicate "*THE-CLASS-" class-name "*"))
-
-(declaim (global *standard-method-combination* *or-method-combination*))
+(define-load-time-global *standard-method-combination* nil)
 
 (defun plist-value (object name)
   (getf (object-plist object) name))
@@ -163,56 +141,6 @@
       (progn
         (remf (object-plist object) name)
         nil)))
-
-;;;; built-in classes
-
-;;; Grovel over SB-KERNEL::*BUILTIN-CLASSOIDS* in order to set
-;;; SB-PCL:*BUILT-IN-CLASSES*.
-(/show "about to set up SB-PCL::*BUILT-IN-CLASSES*")
-(define-load-time-global *built-in-classes*
-    (macrolet
-        ((frob ()
-           (labels ((direct-supers (class)
-                      (/noshow "entering DIRECT-SUPERS" (classoid-name class))
-                      (if (typep class 'built-in-classoid)
-                          (built-in-classoid-direct-superclasses class)
-                          (let ((inherits (layout-inherits (classoid-layout class))))
-                            (/noshow inherits)
-                            (list (svref inherits (1- (length inherits)))))))
-                    (direct-subs (class)
-                      (/noshow "entering DIRECT-SUBS" (classoid-name class))
-                      (collect ((res))
-                        (let ((subs (classoid-subclasses class)))
-                          (/noshow subs)
-                          (when subs
-                            (sb-kernel::do-subclassoids ((sub wrapper) class)
-                              (declare (ignore wrapper))
-                              (/noshow sub)
-                              (when (member class (direct-supers sub) :test #'eq)
-                                (res sub)))))
-                        (sort (res) #'string< :key #'classoid-name))))
-             `(list ,@(mapcar (lambda (kernel-bic-entry)
-                                (/noshow "setting up" kernel-bic-entry)
-                                (let* ((name (car kernel-bic-entry))
-                                       (class (find-classoid name)))
-                                  (/noshow name class)
-                                  `(list ',name
-                                         ',(mapcar #'classoid-name (direct-supers class))
-                                         ',(mapcar #'classoid-name (direct-subs class))
-                                         ',(map 'list #'layout-classoid-name
-                                                (reverse (layout-inherits (classoid-layout class))))
-                                         ,(getf (cdr kernel-bic-entry) :prototype-form))))
-                              (remove-if (lambda (kernel-bic-entry)
-                                           (member (first kernel-bic-entry)
-                                                   ;; remove special classes (T and our
-                                                   ;; SYSTEM-CLASSes) from the
-                                                   ;; BUILT-IN-CLASS list
-                                                   '(t function stream sequence
-                                                     file-stream string-stream
-                                                     slot-object)))
-                                         sb-kernel::*builtin-classoids*))))))
-      (frob)))
-(/noshow "done setting up SB-PCL::*BUILT-IN-CLASSES*")
 
 ;;;; the classes that define the kernel of the metabraid
 
@@ -546,8 +474,6 @@
   (sb-impl::make-system-hash-table :test 'eql :weakness :value :synchronized nil))
 
 (defun intern-eql-specializer (object)
-  ;; Avoid style-warning about compiler-macro being unavailable.
-  (declare (notinline make-instance))
   (with-system-mutex ((hash-table-lock *eql-specializer-table*))
     (ensure-gethash object *eql-specializer-table*
                     (make-instance 'eql-specializer :object object))))

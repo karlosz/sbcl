@@ -10,52 +10,56 @@
 
 (in-package "SB-GRAY")
 
-;;; See minor rant in call-next-method about this EVAL-WHEN.
-(eval-when (:compile-toplevel :load-toplevel :execute)
 (defclass stream-function (standard-generic-function) ()
-  (:metaclass sb-mop:funcallable-standard-class)))
-(defmacro !def-stream-generic (name ll &rest rest)
-  `(progn (fmakunbound ',name)
-          (defgeneric ,name ,ll (:generic-function-class stream-function) ,@rest)
-          (sb-pcl::!install-cross-compiled-methods ',name)))
+  (:metaclass sb-mop:funcallable-standard-class))
 
-(!def-stream-generic stream-element-type (stream)
+(defgeneric stream-element-type (stream)
+  (:generic-function-class stream-function)
   (:documentation
    "Return a type specifier for the kind of object returned by the
   STREAM. The class SB-GRAY:FUNDAMENTAL-CHARACTER-STREAM provides a
   default method which returns CHARACTER."))
 
-(!def-stream-generic open-stream-p (stream)
+(defgeneric open-stream-p (stream)
+  (:generic-function-class stream-function)
   (:documentation
    "Return true if STREAM is not closed. A default method is provided
   by class FUNDAMENTAL-STREAM which returns true if CLOSE has not been
   called on the stream."))
 
-(!def-stream-generic close (stream &key abort)
+(defgeneric close (stream &key abort)
+  (:generic-function-class stream-function)
   (:documentation
    "Close the given STREAM. No more I/O may be performed, but
   inquiries may still be made. If :ABORT is true, an attempt is made
   to clean up the side effects of having created the stream."))
 
-(!def-stream-generic input-stream-p (stream)
+(defgeneric input-stream-p (stream)
+  (:generic-function-class stream-function)
   (:documentation "Can STREAM perform input operations?"))
 
-(!def-stream-generic interactive-stream-p (stream)
+(defgeneric interactive-stream-p (stream)
+  (:generic-function-class stream-function)
   (:documentation "Is STREAM an interactive stream?"))
 
-(!def-stream-generic output-stream-p (stream)
+(defgeneric output-stream-p (stream)
+  (:generic-function-class stream-function)
   (:documentation "Can STREAM perform output operations?"))
 
-(!def-stream-generic binary-input-stream-p (stream)
+(defgeneric binary-input-stream-p (stream)
+  (:generic-function-class stream-function)
   (:documentation "Does STREAM perform binary input operations?"))
 
-(!def-stream-generic binary-output-stream-p (stream)
+(defgeneric binary-output-stream-p (stream)
+  (:generic-function-class stream-function)
   (:documentation "Does STREAM perform binary output operations?"))
 
-(!def-stream-generic character-input-stream-p (stream)
+(defgeneric character-input-stream-p (stream)
+  (:generic-function-class stream-function)
   (:documentation "Does STREAM perform character input operations?"))
 
-(!def-stream-generic character-output-stream-p (stream)
+(defgeneric character-output-stream-p (stream)
+  (:generic-function-class stream-function)
   (:documentation "Does STREAM perform character output operations?"))
 
 (defclass fundamental-stream (standard-object stream)
@@ -97,10 +101,6 @@ is a subtype of unsigned-byte or signed-byte."))
   (:documentation "Superclass of all Gray output streams whose element-type
 is a subtype of unsigned-byte or signed-byte."))
 
-;;; Ensure that classes are finalized here so that our bootstrap does
-;;; not populate PCL method caches with layouts that are later
-;;; invalidated by lazy class finalization.
-(sb-pcl::map-all-classes #'sb-mop:finalize-inheritance (find-class 'fundamental-stream))
 
 ;;; This is not in the Gray stream proposal, so it is left here
 ;;; as example code.

@@ -132,9 +132,7 @@
          (class (slot-value slotd '%class)))
     (declare (ignore name))
     (multiple-value-bind (function std-p)
-        (if (eq **boot-state** 'complete)
-            (get-accessor-method-function gf type class slotd)
-            (get-optimized-std-accessor-method-function class slotd type))
+        (get-accessor-method-function gf type class slotd)
       (setf (slot-accessor-std-p slotd type) std-p)
       (setf (slot-accessor-function slotd type) function))))
 
@@ -374,7 +372,7 @@
   (setf (slot-value specl '%type)
         `(eql ,(specializer-object specl))))
 
-(defun real-load-defclass (name metaclass-name supers slots other
+(defun load-defclass (name metaclass-name supers slots other
                            readers writers slot-names source-location &optional safe-p)
   (sb-kernel::call-with-defining-class
    'class name
@@ -386,8 +384,6 @@
             'source source-location
             'safe-p safe-p
             other))))
-
-(setf (fdefinition 'load-defclass) #'real-load-defclass)
 
 (defun ensure-class (name &rest args)
   (with-world-lock ()
@@ -594,7 +590,7 @@
 (defmethod shared-initialize :before ((class class) slot-names &key name)
   (declare (ignore slot-names name))
   ;; FIXME: Could this just be CLASS instead of `(CLASS ,CLASS)? If not,
-  ;; why not? (See also similar expression in !BOOTSTRAP-INITIALIZE-CLASS.)
+  ;; why not?
   (setf (slot-value class '%type) `(class ,class))
   (setf (slot-value class 'class-eq-specializer)
         (make-instance 'class-eq-specializer :class class)))
@@ -612,39 +608,18 @@
                   (lambda (dependent)
                     (apply #'update-dependent class dependent initargs))))
 
-(defmethod reinitialize-instance :after ((class condition-class) &key)
-  (let* ((name (class-name class))
-         (classoid (find-classoid name))
-         (slots (condition-classoid-slots classoid))
-         (source (sb-kernel::classoid-source-location classoid)))
-    ;; to balance the REMOVE-SLOT-ACCESSORS call in
-    ;; REINITIALIZE-INSTANCE :BEFORE (SLOT-CLASS).
-    (flet ((add-source-location (method)
-             (when source
-               (setf (slot-value method 'source) source))))
-     (dolist (slot slots)
-       (let ((slot-name (condition-slot-name slot)))
-         (dolist (reader (condition-slot-readers slot))
-           ;; FIXME: see comment in SHARED-INITIALIZE :AFTER
-           ;; (CONDITION-CLASS T), below.  -- CSR, 2005-11-18
-           (add-source-location
-            (sb-kernel::install-condition-slot-reader reader name slot-name)))
-         (dolist (writer (condition-slot-writers slot))
-           (add-source-location
-            (sb-kernel::install-condition-slot-writer writer name slot-name))))))))
-
 (defmethod shared-initialize :after
     ((class condition-class) slot-names &key
      (direct-slots nil direct-slots-p)
-     (direct-superclasses (class-direct-superclasses class)))
-  (declare (ignore slot-names))
+     (direct-superclasses (class-direct-superclasses class))
+     (direct-default-initargs nil direct-default-initargs-p))
   (when direct-slots-p
     (setf (slot-value class 'direct-slots)
           (mapcar (lambda (pl) (make-direct-slotd class pl))
                   direct-slots)))
-  (setf (plist-value class 'direct-default-initargs)
-        (sb-kernel::condition-classoid-direct-default-initargs
-         (find-classoid (slot-value class 'name))))
+  (when direct-default-initargs-p
+    (setf (plist-value class 'direct-default-initargs) direct-default-initargs))
+  (update-class-slot-cells class (slot-value class 'direct-slots) slot-names)
   (setf (slot-value class 'direct-superclasses) direct-superclasses)
   (add-direct-subclasses class direct-superclasses)
   (labels ((inherit (class)
@@ -662,20 +637,7 @@
                    (setf (layout-slot-table wrapper) (make-slot-table class slots)))))
              (mapc #'inherit (class-direct-subclasses class))))
     (inherit class))
-  ;; Comment from Gerd's PCL, 2003-05-15:
-  ;;
-  ;; We don't ADD-SLOT-ACCESSORS here because we don't want to
-  ;; override condition accessors with generic functions.  We do this
-  ;; differently.
-  ;;
-  ;; ??? What does the above comment mean and why is it a good idea?
-  ;; CMUCL (which still as of 2005-11-18 uses this code and has this
-  ;; comment) loses slot information in its condition classes:
-  ;; DIRECT-SLOTS is always NIL.  We have the right information, so we
-  ;; remove slot accessors but never put them back.  I've added a
-  ;; REINITIALIZE-INSTANCE :AFTER (CONDITION-CLASS) method, but what
-  ;; was meant to happen?  -- CSR, 2005-11-18
-  )
+  (add-slot-accessors class (class-direct-slots class)))
 
 (defmethod direct-slot-definition-class ((class condition-class)
                                          &rest initargs)
@@ -691,30 +653,69 @@
   (aver (slot-value class 'finalized-p))
   nil)
 
-(defmethod compute-effective-slot-definition
-    ((class condition-class) slot-name dslotds)
-  (let* ((slotd (call-next-method))
-         (info (slot-definition-info slotd)))
-    (setf (slot-info-reader info)
-          (lambda (x)
-            (handler-case (condition-slot-value x slot-name)
-              ;; FIXME: FIND-SLOT-DEFAULT throws an error if the slot
-              ;; is unbound; maybe it should be a CELL-ERROR of some
-              ;; sort?
-              (error () (values (slot-unbound class x slot-name))))))
-    (setf (slot-info-writer info)
-          (lambda (v x)
-            (set-condition-slot-value x v slot-name)))
-    (setf (slot-info-boundp info)
-          (lambda (x)
-            (condition-slot-boundp x slot-name)))
-    (setf (slot-info-makunbound info)
-          (lambda (x)
-            (condition-slot-makunbound x slot-name)))
-    slotd))
-
+;;; A class slot's value is in its cell; an instance slot's is kept as
+;;; CONDITION-INSTANCE-SLOT says.  MAKE-CONDITION's slots go in the classoid.
 (defmethod compute-slots :around ((class condition-class))
-  (let ((eslotds (call-next-method)))
+  (let ((eslotds (call-next-method))
+        (default-initargs (class-default-initargs class))
+        (class-slots nil)
+        (hairy-slots nil))
+    (dolist (eslotd eslotds)
+      (let* ((name (slot-definition-name eslotd))
+             (initargs (slot-definition-initargs eslotd))
+             (initarg-default
+               (third (find-if (lambda (default) (memq (car default) initargs))
+                               default-initargs)))
+             (info (slot-definition-info eslotd)))
+        (ecase (slot-definition-allocation eslotd)
+          (:class
+           (let* ((from-class (slot-definition-allocation-class eslotd))
+                  (cell (or (assq name (plist-value from-class 'class-slot-cells))
+                            (let ((cell (cons name +slot-unbound+)))
+                              (push cell (plist-value from-class 'class-slot-cells))
+                              cell))))
+             (push (sb-kernel::make-condition-slot cell initargs initarg-default) class-slots)
+             (setf (slot-info-reader info)
+                   (lambda (x)
+                     (let ((value (cdr cell)))
+                       (if (unbound-marker-p value)
+                           (values (slot-unbound class x (car cell)))
+                           value)))
+                   (slot-info-writer info)
+                   (lambda (v x)
+                     (declare (ignore x))
+                     (setf (cdr cell) v))
+                   (slot-info-boundp info)
+                   (lambda (x)
+                     (declare (ignore x))
+                     (not (unbound-marker-p (cdr cell))))
+                   (slot-info-makunbound info)
+                   (lambda (x)
+                     (declare (ignore x))
+                     (setf (cdr cell) +slot-unbound+)))))
+          (:instance
+           (let ((default (or initarg-default (slot-definition-initfunction eslotd))))
+             (when default
+               (push (sb-kernel::make-condition-slot name initargs default) hairy-slots))
+             (setf (slot-info-reader info)
+                   (template-lambda (condition-slot reader) (class name initargs default) (x)
+                     (let ((value (condition-instance-slot x name initargs default)))
+                       (if (unbound-marker-p value)
+                           (values (slot-unbound class x name))
+                           value)))
+                   (slot-info-writer info)
+                   (template-lambda (condition-slot writer) (name) (v x)
+                     (set-condition-instance-slot x name v))
+                   (slot-info-boundp info)
+                   (template-lambda (condition-slot boundp) (name initargs default) (x)
+                     (not (unbound-marker-p
+                           (condition-instance-slot x name initargs default))))
+                   (slot-info-makunbound info)
+                   (template-lambda (condition-slot makunbound) (name) (x)
+                     (set-condition-instance-slot x name +slot-unbound+))))))))
+    (let ((classoid (find-classoid (class-name class))))
+      (setf (condition-classoid-class-slots classoid) (nreverse class-slots)
+            (condition-classoid-hairy-slots classoid) (nreverse hairy-slots)))
     (mapc #'finalize-internal-slot-functions eslotds)
     eslotds))
 
@@ -724,6 +725,166 @@
   (declare (ignore slot-names allocation-class))
   (unless (eq allocation :instance)
     (error "Structure slots must have :INSTANCE allocation.")))
+
+;;;; classes of structures, conditions and other classoids
+
+(defun eval-form (form)
+  (template-lambda (eval-form) (form) () (eval form)))
+
+(defun ensure-non-standard-class (name classoid &optional existing-class extra-data)
+  (labels
+      ((ensure (metaclass slots)
+         (let ((supers (mapcar #'classoid-name (classoid-direct-superclasses classoid))))
+           (ensure-class-using-class existing-class name
+                                     :metaclass metaclass :name name
+                                     :direct-superclasses supers
+                                     :direct-slots slots)))
+       (slot-initargs-from-structure-slotd (slotd writer-fn reader-fn)
+         (flet ((name->fun (f) (if (functionp f) f (fdefinition f))))
+           `(:name ,(dsd-name slotd)
+             :defstruct-accessor-symbol ,(dsd-accessor-name slotd)
+             :internal-reader-function ,(name->fun reader-fn)
+             :internal-writer-function ,(name->fun writer-fn)
+             :always-bound-p ,(dsd-always-boundp slotd)
+             :type ,(dsd-type slotd)
+             :initform ,(dsd-default slotd)
+             ;; This is nuts! any DEFAULT might need its lexical environment,
+             ;; yet we EVAL in the null environment.
+             :initfunction ,(eval-form (dsd-default slotd)))))
+       (accessor-closures (dsd dd)
+         ;; The slot's accessors from its primitives, for a structure whose
+         ;; DEFSTRUCT gave none (ENSURE-DEFSTRUCT-CLASS): one known only at
+         ;; compile time, or one whose class genesis writes.
+         (multiple-value-bind (reader-fn writer-fn) (dsd-primitives dsd dd)
+           (let ((index (dsd-index dsd)))
+             (list (template-lambda (structure-slot-writer) (writer-fn index) (newval object)
+                     (funcall writer-fn object index newval)
+                     newval)
+                   (template-lambda (structure-slot-reader) (reader-fn index) (object)
+                     (funcall reader-fn object index))))))
+       (structure-type-slot-description-list (type)
+         (let* ((dd (find-defstruct-description type))
+                (include (dd-include dd))
+                (all-slots (dd-slots dd)))
+           (unless extra-data
+             (dolist (dsd (dd-slots dd))
+               (push (cons dsd (accessor-closures dsd dd)) extra-data)))
+           (multiple-value-bind (super slot-overrides)
+               (if (consp include)
+                   (values (car include) (mapcar #'car (cdr include)))
+                   (values include nil))
+             (let ((included-slots
+                    (when super
+                      (dd-slots (find-defstruct-description super)))))
+               ;; This seems like a very unclear way to do what it's doing, which is
+               ;; collect slots of TYPE that are not in its direct ancestor, *or*
+               ;; which have an altered definition relative to the inherited one.
+               (loop for slot = (pop all-slots)
+                  for included-slot = (pop included-slots)
+                  while slot
+                  when (or (not included-slot)
+                           (member (dsd-name included-slot) slot-overrides :test #'eq))
+                  collect (apply #'slot-initargs-from-structure-slotd
+                                 (assoc slot extra-data))))))))
+    (cond ((structure-type-p name)
+           (ensure 'structure-class (structure-type-slot-description-list name)))
+          ;; (until its DEFINE-CONDITION is loaded: ENSURE-CONDITION-CLASS)
+          ((condition-type-p name)
+           (ensure 'condition-class nil))
+          (t
+           (error "~@<~S is not the name of a class.~@:>" name)))))
+
+;;; DEFINE-CONDITION's class.  DIRECT-SLOTS are canonical DEFCLASS slots.
+(defun ensure-condition-class (classoid direct-slots direct-default-initargs)
+  (let ((name (classoid-name classoid))
+        (source (sb-kernel::classoid-source-location classoid)))
+    (ensure-class-using-class (classoid-pcl-class classoid) name
+                              :metaclass 'condition-class :name name
+                              :direct-superclasses
+                              (mapcar #'classoid-name (classoid-direct-superclasses classoid))
+                              :direct-slots
+                              (mapcar (lambda (slot) (list* 'source source slot)) direct-slots)
+                              :direct-default-initargs direct-default-initargs)))
+
+(defun ensure-deffoo-class (classoid &optional accessors)
+  (let ((class (classoid-pcl-class classoid)))
+    (ensure-non-standard-class (if class (class-name class) (classoid-name classoid))
+                               classoid class accessors)))
+
+(defun ensure-defstruct-class (classoid fragments)
+  ;; Create an association from the DSD to the reader and writer functions.
+  (let* ((name (classoid-name classoid))
+         (dd (find-defstruct-description name)))
+    (collect ((accessors))
+      (dolist (dsd (dd-slots dd))
+        (accessors (list dsd (pop fragments) (pop fragments))))
+      (ensure-deffoo-class classoid (accessors)))))
+
+
+(define-load-time-global *simple-stream-root-classoid* :unknown)
+
+(defun set-bitmap-and-flags (layout &aux (inherits (layout-inherits layout))
+                                         (flags (layout-flags layout)))
+  (when (eq (layout-classoid layout) *simple-stream-root-classoid*)
+    (setq flags (logior flags +simple-stream-layout-flag+)))
+  ;; We decide only at class finalization time whether it is funcallable.
+  ;; Picking the right bitmap could probably be done sooner given the metaclass,
+  ;; but this approach avoids changing how PCL uses MAKE-LAYOUT.
+  ;; FIXME: we should assert that this is not a STRUCTURE-OBJECT,
+  ;; because there must not be additional ID words preceding the bitmap.
+  ;; STANDARD-OBJECT can't generally use a fixed number of ID slots
+  ;; because of arbitrary changes to inheritance being permissible.
+  ;; On the other hand, we do create a new layout for each change
+  ;; to superclasses, so maybe it's possible.
+  (dovector (ancestor inherits)
+    (when (eq ancestor #.(find-layout 'function))
+      (%raw-instance-set/signed-word layout (sb-kernel::type-dd-length layout)
+                                     sb-kernel::funinstance-layout-bitmap))
+    (setq flags (logior (logand (logior +sequence-layout-flag+
+                                        +stream-layout-flag+
+                                        +simple-stream-layout-flag+
+                                        +file-stream-layout-flag+
+                                        +string-stream-layout-flag+)
+                                (layout-flags ancestor))
+                        flags)))
+  (setf (layout-flags layout) flags))
+
+;;; Set the inherits from CPL, and register the layout. This actually
+;;; installs the class in the Lisp type system.
+(defun %update-lisp-class-layout (class wrapper)
+  ;; Protected by **world-lock** in callers.
+  (let ((classoid (layout-classoid wrapper)))
+    (unless (eq (classoid-layout classoid) wrapper)
+      (set-layout-inherits wrapper
+                           (order-layout-inherits
+                            (map 'simple-vector #'class-wrapper
+                                 (reverse (rest (class-precedence-list class)))))
+                           nil 0)
+      (set-bitmap-and-flags wrapper)
+      (register-layout wrapper :invalidate t)
+
+      ;; FIXME: I don't think this should be necessary, but without it
+      ;; we are unable to compile (TYPEP foo '<class-name>) in the
+      ;; same file as the class is defined.  If we had environments,
+      ;; then I think the classsoid whould only be associated with the
+      ;; name in that environment...  Alternatively, fix the compiler
+      ;; so that TYPEP foo '<class-name> is slow but compileable.
+      (let ((name (class-name class)))
+        (when (and name (symbolp name) (eq name (classoid-name classoid)))
+          (setf (find-classoid name) classoid))))))
+
+;;; I have no idea why we care so much about being able to create an instance
+;;; of STRUCTURE-OBJECT, when (almost) no other structure class in the system
+;;; begins life such that MAKE-INSTANCE works on it.
+;;; And ALLOCATE-INSTANCE seems to work fine anyway. e.g. you can call
+;;; (ALLOCATE-INSTANCE (FIND-CLASS 'HASH-TABLE)).
+;;; Anyway, !BOOTSTRAP-INITIALIZE-CLASS (braid.lisp) refers to the name of
+;;; this seemingly useless constructor function.
+#-sb-xc-host ; (the host needs only its name)
+(defun |STRUCTURE-OBJECT class constructor| ()
+  (sb-kernel:%make-structure-instance
+   #.(sb-kernel:find-defstruct-description 'structure-object)
+   nil))
 
 (defun make-structure-class-defstruct-form (name direct-slots include)
   (let* ((conc-name (pkg-format-symbol *package* "~S structure class " name))
@@ -804,7 +965,7 @@
        ;; which seems to have been the goal. We're also compiling:
        ;;  (LAMBDA () (SB-PCL::FAST-MAKE-INSTANCE #<STRUCTURE-CLASS THING>))
        ;; So maybe we can figure out how to bundle two lambdas together?
-       (lambda ()
+       (template-lambda (defstruct-allocation) (class) ()
          (let* ((dd (layout-dd (class-wrapper class)))
                 (f (%make-structure-instance-allocator dd nil nil)))
            (if (functionp f)
@@ -815,7 +976,10 @@
        ;; that are not GENERIC-FUNCTION subtypes, so why this branch?
        ;; We should pull this out, fixup PCL bootstrap, and not pretend
        ;; that this code is more general than it really is.
-       (%make-funcallable-structure-instance-allocator dd nil)))))
+       (template-lambda (funcallable-defstruct-allocation) (class) ()
+         (let ((f (%make-funcallable-structure-instance-allocator
+                   (layout-dd (class-wrapper class)) nil)))
+           (funcall (setf (slot-value class 'defstruct-constructor) f))))))))
 
 (defmethod shared-initialize :after
     ((class structure-class) slot-names &key
@@ -907,9 +1071,13 @@
            (let ((gf (cond ((eq add/remove 'add)
                             (or (find-generic-function gfspec nil)
                                 (ensure-generic-function
-                                 gfspec :lambda-list (case r/w
-                                                       (r '(object))
-                                                       (w '(new-value object))))))
+                                 gfspec :lambda-list
+                                 (let ((object (if (condition-class-p class)
+                                                   'condition
+                                                   'object)))
+                                   (case r/w
+                                     (r (list object))
+                                     (w (list 'new-value object)))))))
                            (t
                             (find-generic-function gfspec nil)))))
              (when gf
@@ -1043,24 +1211,16 @@
          (%force-cache-flushes class))))
 
 (defun classify-slotds (slotds)
-  (let (instance-slots class-slots custom-slots bootp)
+  (let (instance-slots class-slots custom-slots)
     (dolist (slotd slotds)
-      (let ((alloc (cond ((consp slotd) ; bootstrap
-                          (setf bootp t)
-                          :instance)
-                         (t
-                          (slot-definition-allocation slotd)))))
-        (case alloc
-          (:instance
-           (push slotd instance-slots))
-          (:class
-           (push slotd class-slots))
-          (t
-           (push slotd custom-slots)))))
-    (values (if bootp
-                (nreverse instance-slots)
-                (when slotds
-                  (sort instance-slots #'< :key #'slot-definition-location)))
+      (case (slot-definition-allocation slotd)
+        (:instance
+         (push slotd instance-slots))
+        (:class
+         (push slotd class-slots))
+        (t
+         (push slotd custom-slots))))
+    (values (sort instance-slots #'< :key #'slot-definition-location)
             class-slots
             custom-slots)))
 
@@ -1378,9 +1538,6 @@
            (slot-definition-always-bound-p slotd)
            (call-next-method))))
 
-;;; NOTE: For bootstrapping considerations, these can't use MAKE-INSTANCE
-;;;       to make the method object. They have to use make-a-method which
-;;;       is a specially bootstrapped mechanism for making standard methods.
 (defmethod reader-method-class ((class slot-class) direct-slot &rest initargs)
   (declare (ignore direct-slot initargs))
   (find-class 'standard-reader-method))

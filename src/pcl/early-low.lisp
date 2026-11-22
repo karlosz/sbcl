@@ -1,5 +1,5 @@
 ;;;; The inline functions, structures and symbol macro that methods' code
-;;;; uses
+;;;; uses, early, so that the files after this one can have DEFMETHODs
 
 ;;;; This software is part of the SBCL system. See the README file for more
 ;;;; information.
@@ -132,3 +132,6 @@
 ;;; parameters whose bindings are modified in the method body to the
 ;;; optimized-slot-value* macros.
 (define-symbol-macro %parameter-binding-modified ())
+
+;;; (here because cold init expands caches before it reaches cache.lisp)
+(define-load-time-global *pcl-misc-random-state* (make-random-state))

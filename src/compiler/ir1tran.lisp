@@ -363,6 +363,7 @@
       ;; The cross-compiler wants to dump CTYPE instances as leaves,
       ;; but CLASSOIDs are excluded since they have a MAKE-LOAD-FORM method.
       #+sb-xc-host (cl:typep obj '(or (and ctype (not classoid)) sb-kernel::classoid-cell))
+      #+sb-xc-host (deferred-dump-p obj)
       (immediate-structure-object-p obj)
       ;; Compiler structures that shouldn't end up in fasls
       (typep obj '(or lvar leaf nlx-info
@@ -1837,6 +1838,7 @@ See SB-MANUAL:@THE-VALUES-DECLARATION for more.")
         (allow-values-decl allow-lambda-list)
         (explicit-check)
         (allow-explicit-check allow-lambda-list)
+        (closure-template)
         (lambda-list (if allow-lambda-list :unspecified nil))
         (lambda-debug-name)
         (top-level-form-p)
@@ -1879,6 +1881,9 @@ See SB-MANUAL:@THE-VALUES-DECLARATION for more.")
                                       it))
                     (setq explicit-check (or (cdr spec) t)
                           allow-explicit-check nil)) ; at most one of this decl
+                   #+sb-xc-host
+                   ((and allow-lambda-list (typep spec '(cons (eql closure-template))))
+                    (setq closure-template (cdr spec)))
                    ((equal spec '(top-level-form))
                     (setq top-level-form-p t))
                    ((and allow-lambda-for-defun
@@ -1914,7 +1919,7 @@ See SB-MANUAL:@THE-VALUES-DECLARATION for more.")
             (when local-optimize
               (process-optimize-decl local-optimize (lexenv-policy lexenv)))
             lambda-debug-name
-            top-level-form-p)))
+            top-level-form-p closure-template)))
 
 ;;; Return the SPECVAR for NAME to use when we see a local SPECIAL
 ;;; declaration. If there is a global variable of that name, then

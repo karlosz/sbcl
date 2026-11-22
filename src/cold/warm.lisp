@@ -81,28 +81,6 @@
 
 ;;;; compiling and loading more of the system
 
-;;; FIXME: CMUCL's pclcom.lisp had extra optional stuff wrapped around
-;;; COMPILE-PCL, at least some of which we should probably have too:
-;;;
-;;; (with-compilation-unit
-;;;     (:optimize '(optimize (debug #+(and (not high-security) small) .5
-;;;                               #-(or high-security small) 2
-;;;                               #+high-security 3)
-;;;                        (speed 2) (safety #+(and (not high-security) small) 0
-;;;                                          #-(or high-security small) 2
-;;;                                          #+high-security 3)
-;;;                        (inhibit-warnings 2))
-;;;      :optimize-interface '(optimize-interface #+(and (not high-security) small)
-;;; (safety 1)
-;;;                                            #+high-security (safety 3))
-;;;      :context-declarations
-;;;      '((:external (declare (optimize-interface (safety #-high-security 2 #+high-
-;;; security 3)
-;;;                                             (debug #-high-security 1 #+high-s
-;;; ecurity 3))))
-;;;     ((:or :macro (:match "$EARLY-") (:match "$BOOT-"))
-;;;     (declare (optimize (speed 0))))))
-;;;
 (defvar *sbclroot* "")
 (defvar *generated-sources-root* "output/ucd/")
 (let ((sources (with-open-file (f (merge-pathnames "build-order.lisp-expr" *load-pathname*))
@@ -144,8 +122,7 @@
                       (let ((sb-c::*source-namestring* fullname)
                             (sb-vm::*eager-tls-assignment* t)
                             (sb-c::*force-system-tlab*
-                             (or (search "src/pcl" stem)
-                                 (search "src/code/aprof" stem)
+                             (or (search "src/code/aprof" stem)
                                  (search "src/code/ntrace" stem)))
                             (sb-ext:*derive-function-types* t))
                         (ensure-directories-exist output)
@@ -183,13 +160,10 @@
                          #+(or x86 x86-64) ;; these should complete without warnings
                          (cerror "Ignore warnings" "Compile completed with warnings")))
                   #+nil (sb-impl::show-hash-cache-statistics)
-                  (unless (handler-bind
-                              ((sb-kernel:redefinition-with-defgeneric
-                                #'muffle-warning))
-                            (let ((sb-c::*source-namestring* fullname))
-                              ;; RISCV is slow, I'd like to see it doing something
-                              ;; rather than appearing to go out to lunch
-                              (load output-truename :verbose (or #+riscv t))))
+                  (unless (let ((sb-c::*source-namestring* fullname))
+                            ;; RISCV is slow, I'd like to see it doing something
+                            ;; rather than appearing to go out to lunch
+                            (load output-truename :verbose (or #+riscv t)))
                     (error "LOAD of ~S failed." output-truename))
                   (sb-int:/show "done loading" output-truename))))))))
 

@@ -27,12 +27,14 @@
 ;;; in the long syntax. But it clearly does not, because if you write
 ;;; (&WHOLE v) then you get (LAMBDA (&WHOLE V ...) ...) which is illegal
 ;;;
-(defmacro define-method-combination (&whole form name . args)
+(sb-xc:defmacro define-method-combination (&whole form name . args)
   (declare (ignore args))
   (check-designator name 'define-method-combination)
-  `(progn
-     (with-single-package-locked-error
-         (:symbol ',name "defining ~A as a method combination"))
+  `(,@(if (cross-compiling-p) ; (the host braid makes it)
+          '(eval-when (:compile-toplevel))
+          `(progn
+             (with-single-package-locked-error
+                 (:symbol ',name "defining ~A as a method combination"))))
      ,(if (and (cddr form)
                (listp (caddr form)))
           (expand-long-defcombin form)
@@ -52,7 +54,7 @@
   (constructor (error "missing arg") :type function)
   (cache nil :type list)
   (source-location nil :type (or null sb-c:definition-source-location)))
-(defglobal **method-combinations** (make-hash-table :test 'eql))
+(define-load-time-global **method-combinations** (make-hash-table :test 'eql))
 
 (defmethod find-method-combination ((generic-function generic-function)
                                     name options)
@@ -63,18 +65,52 @@
                       (method-combination-info-cache info)))))))
 
 ;;;; standard method combination
-(setf (gethash 'standard **method-combinations**)
-      (make-method-combination-info
-       :constructor (lambda (options)
-                      (when options
-                        (method-combination-error "STANDARD method combination accepts no options."))
-                      *standard-method-combination*)
-       :cache (list (cons nil *standard-method-combination*))))
+
+(defconstant-eqx +standard-method-combination-qualifiers+
+    '(:around :before :after) #'equal)
+
+(defun standard-method-combination-qualifier-p (qualifier)
+  (member qualifier +standard-method-combination-qualifiers+))
+
+;;; (a function, so its template is the target's)
+(defun standard-method-combination-constructor ()
+  (template-lambda (standard-method-combination-constructor) () (options)
+    (when options
+      (method-combination-error "STANDARD method combination accepts no options."))
+    *standard-method-combination*))
 
 (defmethod compute-primary-methods ((gf generic-function)
                                     (combin (eql *standard-method-combination*))
                                     applicable-methods)
   (remove-if #'method-qualifiers applicable-methods))
+
+;; FIXME shouldn't this specialize on STANDARD-METHOD-COMBINATION?
+(defmethod invalid-qualifiers ((gf generic-function)
+                               combin
+                               method)
+  (let* ((qualifiers (method-qualifiers method))
+         (qualifier (first qualifiers))
+         (type-name (method-combination-type-name combin))
+         (why (cond
+                ((cdr qualifiers)
+                 "has too many qualifiers")
+                (t
+                 (aver (not (standard-method-combination-qualifier-p
+                             qualifier)))
+                 "has an invalid qualifier"))))
+    (invalid-method-error
+     method
+     "~@<The method ~S on ~S ~A.~
+      ~@:_~@:_~
+      ~@(~A~) method combination requires all methods to have one of ~
+      the single qualifiers ~{~S~#[~; and ~:;, ~]~} or to have no ~
+      qualifier at all.~@:>"
+     method gf why type-name +standard-method-combination-qualifiers+)))
+
+(defmethod compute-primary-methods ((gf generic-function)
+                                    combin
+                                    applicable-methods)
+  applicable-methods)
 
 (defun update-mcs (name new old frobmc)
   (declare (function frobmc))
@@ -106,7 +142,8 @@
   (let ((info (make-method-combination-info
                :lambda-list '(&optional (order :most-specific-first))
                :source-location source-location
-               :constructor (lambda (options)
+               :constructor (template-lambda (short-method-combination-constructor)
+                                (type-name operator ioa source-location doc) (options)
                               (short-combine-methods type-name options operator ioa source-location doc))))
         (old-info (gethash type-name **method-combinations**)))
     (flet ((frobber (mc)
@@ -533,7 +570,9 @@
 
 ;;; The built-in method combination types as taken from page 1-31 of
 ;;; 88-002R. Note that the STANDARD method combination type is defined
-;;; by hand in the file combin.lisp.
+;;; by hand in the file braid-build.lisp.
+#-sb-xc-host
+(progn
 (define-method-combination +      :identity-with-one-argument t)
 (define-method-combination and    :identity-with-one-argument t)
 (define-method-combination append :identity-with-one-argument nil)
@@ -542,13 +581,9 @@
 (define-method-combination min    :identity-with-one-argument t)
 (define-method-combination nconc  :identity-with-one-argument t)
 (define-method-combination progn  :identity-with-one-argument t)
-
-;;; we made OR (:MOST-SPECIFIC-FIRST) earlier in the build; hook it in
-(define-method-combination or     :identity-with-one-argument t)
-(let ((info (gethash 'or **method-combinations**)))
-  (aver info)
-  (aver (null (method-combination-info-cache info)))
-  (setf (method-combination-info-cache info)
-        (list (cons '(:most-specific-first) *or-method-combination*))))
-(add-to-weak-hashset #'make-specializer-form-using-class
-                     (method-combination-%generic-functions *or-method-combination*))
+(define-method-combination or     :identity-with-one-argument t))
+;;; MAKE-SPECIALIZER-FORM-USING-CLASS's (the host can't call the constructor)
+#+sb-xc
+(eval-when (:compile-toplevel)
+  (setf (method-combination-info-cache (gethash 'or **method-combinations**))
+        (list (cons nil (short-combine-methods 'or nil 'or t nil nil)))))
