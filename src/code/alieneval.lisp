@@ -34,16 +34,11 @@
 
 ;;;; ALIEN-TYPE-INFO stuff
 
-(defglobal *alien-type-classes* (make-array 32 :initial-element nil))
-(declaim (simple-vector *alien-type-classes*))
-
 (eval-when (#-sb-xc :compile-toplevel :load-toplevel :execute)
 
 (defconstant type-hash-nbits (- sb-vm:n-positive-fixnum-bits 5))
 (defun alien-type-class-id (type)
   (ldb (byte 5 type-hash-nbits) (alien-type-hash type)))
-(defun alien-type-class (type)
-  (aref *alien-type-classes* (alien-type-class-id type)))
 
 ;;; Despite the minor annoyance of having to hand-code this list,
 ;;; building up the name->id mapping dynamically from forms seen
@@ -54,66 +49,14 @@
                        record fun values c-string))
       (error "alien-type-class ~S does not have an index" name)))
 
-(defstruct (alien-type-class (:copier nil))
-  (name nil :type symbol)
-  (defstruct-name nil :type symbol)
-  (include nil :type (or null alien-type-class))
-  (unparse nil :type (or null function))
-  (type= nil :type (or null function))
-  (lisp-rep nil :type (or null function))
-  (alien-rep nil :type (or null function))
-  (extract-gen nil :type (or null function))
-  (deposit-gen nil :type (or null function))
-  (naturalize-gen nil :type (or null function))
-  (deport-gen nil :type (or null function))
-  (deport-alloc-gen nil :type (or null function))
-  (deport-pin-p nil :type (or null function))
-  ;; Cast?
-  (arg-tn nil :type (or null function))
-  (result-tn nil :type (or null function))
-  (subtypep nil :type (or null function)))
+(defun alien-type-class-structure (name)
+  (if (eq name 'root)
+      'alien-type
+      (package-symbolicate #.(find-package "SB-ALIEN") "ALIEN-" name "-TYPE")))
 
-(defmethod print-object ((type-class alien-type-class) stream)
-  (print-unreadable-object (type-class stream :type t)
-    (prin1 (alien-type-class-name type-class) stream)))
-
-(defun alien-type-class-or-lose (name)
-  ;; Linear search is perfectly ok here, as it is not performance-critical
-  (dovector (x *alien-type-classes* (error "no alien type class ~S" name))
-    (when (and x (eq (alien-type-class-name x) name))
-      (return x))))
-
-(defun create-alien-type-class-if-necessary (name defstruct-name include)
-  (let* ((id (alien-type-class-name->id name))
-         (old (aref *alien-type-classes* id))
-         (include (and include (alien-type-class-or-lose include))))
-    (if old
-        (setf (alien-type-class-include old) include)
-        (let ((new (make-alien-type-class :name name
-                                     :defstruct-name defstruct-name
-                                     :include include)))
-          (setf (aref *alien-type-classes* id) new)))))
-
-(defconstant-eqx +method-slot-alist+
-  '((:unparse . alien-type-class-unparse)
-    (:type= . alien-type-class-type=)
-    (:subtypep . alien-type-class-subtypep)
-    (:lisp-rep . alien-type-class-lisp-rep)
-    (:alien-rep . alien-type-class-alien-rep)
-    (:extract-gen . alien-type-class-extract-gen)
-    (:deposit-gen . alien-type-class-deposit-gen)
-    (:naturalize-gen . alien-type-class-naturalize-gen)
-    (:deport-gen . alien-type-class-deport-gen)
-    (:deport-alloc-gen . alien-type-class-deport-alloc-gen)
-    (:deport-pin-p . alien-type-class-deport-pin-p)
-    ;; cast?
-    (:arg-tn . alien-type-class-arg-tn)
-    (:result-tn . alien-type-class-result-tn))
-  #'equal)
-
-(defun method-slot (method)
-  (cdr (or (assoc method +method-slot-alist+)
-           (error "no method ~S" method))))
+;;; The generic function of DEFINE-ALIEN-TYPE-METHOD's METHOD
+(defun method-function-name (method)
+  (package-symbolicate #.(find-package "SB-ALIEN") "ALIEN-TYPE-" method))
 
 ) ; EVAL-WHEN
 
@@ -122,17 +65,10 @@
 (defmacro define-alien-type-class ((name &key include include-args) &rest slots)
   (binding*
       ((defstruct-name (symbolicate "ALIEN-" name "-TYPE"))
-       ((include include-defstruct overrides)
-        (etypecase include
-          (null   (values nil 'alien-type nil))
-          (symbol (values include
-                          (alien-type-class-defstruct-name
-                           (alien-type-class-or-lose include))
-                          nil))
-          (list   (values (car include)
-                          (alien-type-class-defstruct-name
-                           (alien-type-class-or-lose (car include)))
-                          (cdr include)))))
+       ((include overrides)
+        (if (listp include)
+            (values (or (car include) 'root) (cdr include))
+            (values include nil)))
        (allocator (symbolicate "!ALLOC-" defstruct-name))
        (allocator-args `(bits alignment ,@include-args
                               ,@(mapcar (lambda (x) (if (atom x) x (car x))) slots)))
@@ -150,12 +86,9 @@
                                record enum))
           (symbolicate "*" defstruct-name "-CACHE*"))))
     `(progn
-       (eval-when (:compile-toplevel :load-toplevel :execute)
-         (create-alien-type-class-if-necessary ',name ',defstruct-name
-                                               ',(or include 'root)))
        (setf (info :source-location :alien-type ',name) (sb-c:source-location))
        (declaim (inline ,allocator))
-       (defstruct (,defstruct-name (:include ,include-defstruct)
+       (defstruct (,defstruct-name (:include ,(alien-type-class-structure include))
                                    (:copier nil)
                                    (:constructor ,allocator (hash ,@allocator-args)))
          ,@slots)
@@ -182,34 +115,32 @@
                   (,allocator hash ,@allocator-args)))))))))
 
 (defmacro define-alien-type-method ((class method) lambda-list &body body)
-  (let ((defun-name (symbolicate class "-" method "-METHOD")))
-    `(progn
-       (defun ,defun-name ,lambda-list
-         ,@(when (eq method :unparse) `((declare (ignorable ,(second lambda-list)))))
-         ,@body)
-       (setf (,(method-slot method) (alien-type-class-or-lose ',class))
-             #',defun-name))))
+  `(defmethod ,(method-function-name method)
+       ((,(car lambda-list) ,(alien-type-class-structure class)) ,@(cdr lambda-list))
+     ,@(when (eq method :unparse) `((declare (ignorable ,(second lambda-list)))))
+     ,@body))
 
 (defmacro invoke-alien-type-method (method type &rest args)
-  (let ((slot (method-slot method)))
-    (once-only ((type type))
-      `(funcall (do ((class (alien-type-class ,type)
-                            (alien-type-class-include class)))
-                    ((null class)
-                     (error "method ~S not defined for ~S"
-                            ',method (alien-type-class ,type)))
-                  (let ((fn (,slot class)))
-                    (when fn
-                      (return fn))))
-                ,type ,@args))))
+  `(,(method-function-name method) ,type ,@args))
 
-
-;;;; the root alien type
+(macrolet ((def (&rest methods)
+             `(progn
+                ,@(loop for (method . lambda-list) in methods
+                        collect `(defgeneric ,(method-function-name method) ,lambda-list)))))
+  (def (:unparse type state)
+       (:type= type1 type2)
+       (:subtypep type1 type2)
+       (:lisp-rep type)
+       (:alien-rep type context)
+       (:extract-gen type sap offset)
+       (:deposit-gen type sap offset value)
+       (:naturalize-gen type alien)
+       (:deport-gen type value)
+       (:deport-alloc-gen type value)
+       (:deport-pin-p type)
+       (:arg-tn type state)
+       (:result-tn type state)))
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (create-alien-type-class-if-necessary 'root 'alien-type nil))
-
-
 ;;;; type parsing and unparsing
 
 (defvar *new-auxiliary-types* nil)
@@ -381,8 +312,8 @@
 (defun alien-type-= (type1 type2)
   "Return T iff TYPE1 and TYPE2 describe equivalent alien types."
   (or (eq type1 type2)
-      (and (eq (alien-type-class type1)
-               (alien-type-class type2))
+      (and (= (alien-type-class-id type1)
+              (alien-type-class-id type2))
            (invoke-alien-type-method :type= type1 type2))))
 
 (defun alien-subtype-p (type1 type2)
@@ -423,9 +354,7 @@
        (declare (type system-area-pointer sap)
                 (type unsigned-byte offset)
                 (ignore ignore))
-       ,(if (eq (alien-type-class type) 'integer)
-            extract
-            `(naturalize ,extract ',type)))))
+       (naturalize ,extract ',type))))
 
 (defun compute-deposit-lambda (type)
   (declare (type alien-type type))
@@ -537,7 +466,7 @@
 
 ;;; As per the comment in the :ALIEN-REP method above, this is defined
 ;;; elsewhere
-#-(or x86 x86-64 riscv loongarch64)
+#-(or arm64 loongarch64 riscv x86 x86-64)
 (define-alien-type-method (integer :naturalize-gen) (type alien)
   (declare (ignore type))
   alien)
@@ -608,16 +537,18 @@
   kind          ; kind of from mapping, :VECTOR or :ALIST
   offset)       ; offset to add to value for :VECTOR from mapping
 
-(define-alien-type-method (enum :type=) (type1 type2)
+(defun alien-enum-type-= (type1 type2)
   (and (eq (alien-enum-type-name type1) (alien-enum-type-name type2))
        (= (alien-enum-type-hash type1) (alien-enum-type-hash type2))
        (equal (alien-enum-type-from type1)
               (alien-enum-type-from type2))))
+(define-alien-type-method (enum :type=) (type1 type2)
+  (alien-enum-type-= type1 type2))
 
 ;;; Anonymous enums are hash-consed. Named ones don't need to be hash-consed,
 ;;; because there is at most one instance of the named enum in any environment.
 (define-load-time-global *enum-type-cache*
-  (make-hashset 32 #'enum-type=-method #'alien-type-hash
+  (make-hashset 32 #'alien-enum-type-= #'alien-type-hash
                 :weakness t :synchronized t))
 
 (macrolet
@@ -845,7 +776,9 @@
           ;; Two alien-type instances can be TYPE= only if in the same type-class,
           ;; which is ascertained by the API. So the method on singletons can
           ;; always return T.
-          (setf (alien-type-class-type= (alien-type-class-or-lose ',type)) #'constantly-t)
+          (define-alien-type-method (,type :type=) (type1 type2)
+            (declare (ignore type1 type2))
+            t)
           (define-alien-type-translator ,type ()
                  ;; If the host lisp takes liberties (as permitted) with ordering ordering of
                  ;; L-T-V and toplevel forms, then it's quite likely clever enough to inline
@@ -1416,7 +1349,7 @@
     (when info
       (let ((type (heap-alien-info-type info)))
         (when (and (typep type 'alien-integer-type)
-                   (eq (alien-type-class-name (alien-type-class type)) 'integer)
+                   (= (alien-type-class-id type) (alien-type-class-name->id 'integer))
                    (member (alien-integer-type-bits type)
                            '(8 16 32 #+64-bit 64)))
           (let ((signed (alien-integer-type-signed type))
