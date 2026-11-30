@@ -11,36 +11,37 @@
 
 (in-package "SB-IMPL")
 
-(defstruct (logical-host
-             (:copier nil)
-             (:print-object
-              (lambda (logical-host stream)
-                (print-unreadable-object (logical-host stream :type t)
-                  (prin1 (logical-host-name logical-host) stream))))
-             (:include host
-                       (parse #'parse-logical-namestring)
-                       (parse-native
-                        (lambda (&rest x)
-                          (error "called PARSE-NATIVE-NAMESTRING using a ~
-                                  logical host: ~S" (first x))))
-                       (unparse #'unparse-logical-namestring)
-                       (unparse-native
-                        (lambda (&rest x)
-                          (error "called NATIVE-NAMESTRING using a ~
-                                  logical host: ~S" (first x))))
-                       (unparse-host
-                        (lambda (x)
-                          (logical-host-name (%pathname-host x))))
-                       (unparse-directory #'unparse-logical-directory)
-                       (unparse-file #'unparse-logical-file)
-                       (unparse-enough #'unparse-enough-namestring)
-                       (unparse-directory-separator ";")
-                       (simplify-namestring #'identity)
-                       (customary-case :upper)))
-  (name-hash 0 :type fixnum)
-  (name "" :type simple-string :read-only t)
-  (translations nil :type list)
-  (canon-transls nil :type list))
+(defclass logical-host (host)
+  ((name-hash :initarg :name-hash :initform 0 :type fixnum
+              :reader logical-host-name-hash)
+   (name :initarg :name :type simple-string :reader logical-host-name)
+   (translations :initform nil :type list :accessor logical-host-translations)
+   (canon-transls :initform nil :type list :accessor logical-host-canon-transls)))
+(defmethod print-object ((host logical-host) stream)
+  (print-unreadable-object (host stream :type t)
+    (prin1 (logical-host-name host) stream)))
+
+(defmethod host-parse ((host logical-host) namestring start end)
+  (parse-logical-namestring namestring start end))
+(defmethod host-parse-native ((host logical-host) namestring start end as-directory)
+  (declare (ignore start end as-directory))
+  (error "called PARSE-NATIVE-NAMESTRING using a logical host: ~S" namestring))
+(defmethod host-unparse ((host logical-host) pathname)
+  (unparse-logical-namestring pathname))
+(defmethod host-unparse-native ((host logical-host) pathname as-file)
+  (declare (ignore as-file))
+  (error "called NATIVE-NAMESTRING using a logical host: ~S" pathname))
+(defmethod host-unparse-host ((host logical-host) pathname)
+  (logical-host-name (%pathname-host pathname)))
+(defmethod host-unparse-directory ((host logical-host) pathname)
+  (unparse-logical-directory pathname))
+(defmethod host-unparse-file ((host logical-host) pathname)
+  (unparse-logical-file pathname))
+(defmethod host-unparse-enough ((host logical-host) pathname defaults)
+  (unparse-enough-namestring pathname defaults))
+(defmethod host-simplify-namestring ((host logical-host) namestring)
+  namestring)
+(defmethod host-customary-case ((host logical-host)) :upper)
 
 ;;; Logical pathnames have the following format:
 ;;;
@@ -57,9 +58,6 @@
 ;;; pos-int ::= integer > 0
 ;;;
 ;;; Physical pathnames include all these slots and a device slot.
-
-;;; We can't freeze HOST because later on we define either UNIX-HOST or WIN32-HOST.
-(declaim (freeze-type logical-host))
 
 ;;; Utility functions
 
@@ -308,17 +306,17 @@
   ;; case, and uppercase is the ordinary way to do that.
   (declare (sb-c::tlab :system))
   (flet ((upcase-maybe (x) (typecase x (string (logical-word-or-lose x)) (t x))))
-    (cond ((typep host 'logical-host)
+    ;; We don't create instances of UNIX-HOST or WIN32-HOST that are not
+    ;; the physical host, nor do we ever store a string / list of strings
+    ;; or the symbol :UNSPECIFIC as the host.
+    (cond ((eq host *physical-host*)
+           (setq host nil))
+          (t
+           (aver (typep host 'logical-host))
            (setq device :unspecific
                  directory (mapcar #'upcase-maybe directory)
                  name (upcase-maybe name)
-                 type (upcase-maybe type)))
-          (t
-           ;; We don't create instances of UNIX-HOST or WIN32-HOST that are not
-           ;; the physical host, nor do we ever store a string / list of strings
-           ;; or the symbol :UNSPECIFIC as the host.
-           (aver (eq host *physical-host*))
-           (setq host nil))))
+                 type (upcase-maybe type)))))
   (dx-let ((dir-key (cons directory (pattern-hash directory))))
     (declare (inline !allocate-pathname)) ; for DX-allocation
     (flet ((ensure-heap-string (part) ; return any non-string as-is
@@ -344,9 +342,9 @@
                      (cons (mapcar #'ensure-heap-string (car dir)) (cdr dir))))))
              (host-or-device (or host device))
              (h
-              (let ((hash (if (typep host-or-device 'logical-host)
-                              (logical-host-name-hash host-or-device)
-                              (hash-pathname-piece host-or-device))))
+              (let ((hash (if host
+                              (logical-host-name-hash host)
+                              (hash-pathname-piece device))))
                 (when dir+hash (mixf hash (cdr dir+hash)))
                 (mixf hash (hash-pathname-piece name))
                 (mixf hash (hash-pathname-piece type))
@@ -410,7 +408,7 @@
                    "~16x [~A ~S ~A ~S ~S ~S]~%"
                    (%pathname-sxhash entry) ; hmm, should this use pn-table-hash ?
                    (let ((host (%pathname-host entry)))
-                     (cond ((logical-host-p host)
+                     (cond ((typep host 'logical-host)
                             ;; display with string quotes around name
                             (prin1-to-string (logical-host-name host)))
                            ((eq host *physical-host*) "phys")
@@ -660,7 +658,7 @@
   ;; the name of a logical host, as with LOAD-LOGICAL-PATHNAME-TRANSLATIONS.
   ;;
   ;; A logical host is an object of implementation-dependent nature. In
-  ;; SBCL, it's a member of the HOST class (a subclass of STRUCTURE-OBJECT).
+  ;; SBCL, it's an instance of the HOST class.
   (once-only ((host-designator host-designator))
     `(let ((,host (etypecase ,host-designator
                     ((string 0)
@@ -802,6 +800,7 @@ the operating system native pathname conventions."
            (pathname-host (%pathname-host pathname))
            (diddle-case
              (and default-host pathname-host
+                  (neq default-host pathname-host)
                   (not (eq (host-customary-case default-host)
                            (host-customary-case pathname-host)))))
            (directory (merge-directories (%pathname-directory pathname)
@@ -1028,7 +1027,7 @@ a host-structure or string."
            (cond
              ;; "If host is a logical host then thing is parsed as a
              ;; logical pathname namestring on the host."
-             (host (funcall (host-parse host) namestr start end))
+             (host (host-parse host namestr start end))
              ;; "If host is nil and thing is a syntactically valid
              ;; logical pathname namestring containing an explicit
              ;; host, then it is parsed as a logical pathname
@@ -1048,10 +1047,7 @@ a host-structure or string."
              ;; *DEFAULT-PATHNAME-DEFAULTS* has a SB-IMPL::UNIX-HOST
              ;; for a host.
              ((pathname-host defaults)
-              (funcall (host-parse (pathname-host defaults))
-                       namestr
-                       start
-                       end))
+              (host-parse (pathname-host defaults) namestr start end))
              ;; I don't think we should ever get here, as the default
              ;; host will always have a non-null HOST, given that we
              ;; can't create a new pathname without going through
@@ -1130,13 +1126,10 @@ a host-structure or string."
        (multiple-value-bind (new-host device directory file type version)
            (cond
              (host
-              (funcall (host-parse-native host) namestr start end as-directory))
+              (host-parse-native host namestr start end as-directory))
              ((pathname-host defaults)
-              (funcall (host-parse-native (pathname-host defaults))
-                       namestr
-                       start
-                       end
-                       as-directory))
+              (host-parse-native (pathname-host defaults)
+                                 namestr start end as-directory))
              ;; I don't think we should ever get here, as the default
              ;; host will always have a non-null HOST, given that we
              ;; can't create a new pathname without going through
@@ -1220,7 +1213,7 @@ system's syntax for files."
       (let ((host (or (%pathname-host pathname)
                       (no-native-namestring-error
                        pathname "there is no ~S component." :host))))
-        (funcall (host-unparse-native host) pathname as-file)))))
+        (host-unparse-native host pathname as-file)))))
 
 (flet ((pathname-host-or-no-namestring (pathname)
          (or (%pathname-host pathname)
@@ -1236,25 +1229,25 @@ system's syntax for files."
               (setf (%pathname-namestring pathname)
                     (logically-readonlyize
                      (possibly-base-stringize-to-heap
-                      (funcall (host-unparse host) pathname)))))))))
+                      (host-unparse host pathname)))))))))
 
   (defun host-namestring (pathname)
     "Return a string representation of the name of the host in PATHNAME."
     (with-pathname (pathname pathname)
       (let ((host (pathname-host-or-no-namestring pathname)))
-        (funcall (host-unparse-host host) pathname))))
+        (host-unparse-host host pathname))))
 
   (defun directory-namestring (pathname)
     "Return a string representation of the directory in PATHNAME."
     (with-pathname (pathname pathname)
       (let ((host (pathname-host-or-no-namestring pathname)))
-        (funcall (host-unparse-directory host) pathname))))
+        (host-unparse-directory host pathname))))
 
   (defun file-namestring (pathname)
     "Return a string representation of the name in PATHNAME."
     (with-pathname (pathname pathname)
       (let ((host (pathname-host-or-no-namestring pathname)))
-        (funcall (host-unparse-file host) pathname))))
+        (host-unparse-file host pathname))))
 
   (defun enough-namestring (pathname
                             &optional
@@ -1264,7 +1257,7 @@ relative to DEFAULTS."
     (with-pathname (pathname pathname)
       (let ((host (pathname-host-or-no-namestring pathname)))
         (with-pathname (defaults defaults)
-          (funcall (host-unparse-enough host) pathname defaults))))))
+          (host-unparse-enough host pathname defaults))))))
 
 ;;;; wild pathnames
 
@@ -1557,10 +1550,9 @@ unspecified elements into a completed to-pathname based on the to-wildname."
     dfd))
 
 (defun simplify-namestring (namestring &optional host)
-  (funcall (host-simplify-namestring
-            (or host
-                (pathname-host (sane-default-pathname-defaults))))
-           namestring))
+  (host-simplify-namestring
+   (or host (pathname-host (sane-default-pathname-defaults)))
+   namestring))
 
 (defun lpn-word-char-p (char)
   ;; This predicate is just {alpha|digit|dash} but by expressing it as
@@ -1635,7 +1627,7 @@ unspecified elements into a completed to-pathname based on the to-wildname."
     (awhen (find-logical-host thing nil) (return it))
     (unless name
       (setq name (logical-word-or-lose thing)
-            host (make-logical-host :name name :name-hash (sxhash name))))
+            host (make-instance 'logical-host :name name :name-hash (sxhash name))))
     (let* ((old *logical-hosts*)
            (new (merge 'vector old (list host) #'string< :key #'logical-host-name)))
       (when (eq (cas *logical-hosts* old new) old)
@@ -1792,7 +1784,7 @@ unspecified elements into a completed to-pathname based on the to-wildname."
 ;;; *DEFAULT-PATHNAME-DEFAULTS* before *DEFAULT-PATHNAME-DEFAULTS* is
 ;;; initialized (at which time we can't safely call e.g. #'PATHNAME).
 (defun make-trivial-default-logical-pathname ()
-  (intern-pathname (load-time-value (make-logical-host :name "") t)
+  (intern-pathname (load-time-value (make-instance 'logical-host :name "") t)
                    :unspecific nil nil nil nil))
 
 (defun logical-namestring-p (x)
