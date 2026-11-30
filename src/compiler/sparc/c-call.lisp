@@ -70,8 +70,8 @@
   (make-wired-tn* 'single-float single-reg-sc-number 0))
 
 #+long-float
-(define-alien-type-method (long-float :result-tn) (type)
-  (declare (ignore type))
+(define-alien-type-method (long-float :result-tn) (type state)
+  (declare (ignore type state))
   (make-wired-tn* 'long-float long-reg-sc-number 0))
 
 (define-alien-type-method (values :result-tn) (type state)
