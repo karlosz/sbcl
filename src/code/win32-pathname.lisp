@@ -11,21 +11,10 @@
 
 (in-package "SB-IMPL")
 
-(defstruct (win32-host
-             (:include host
-                       (parse #'parse-win32-namestring)
-                       (parse-native #'parse-native-win32-namestring)
-                       (unparse #'unparse-win32-namestring)
-                       (unparse-native #'unparse-native-win32-namestring)
-                       (unparse-host #'unparse-win32-host)
-                       (unparse-directory #'unparse-win32-directory)
-                       (unparse-file #'unparse-win32-file)
-                       (unparse-enough #'unparse-win32-enough)
-                       (unparse-directory-separator "\\")
-                       (simplify-namestring #'simplify-win32-namestring)
-                       (customary-case :lower))))
+(defclass win32-host (host) ())
+(defmethod host-customary-case ((host win32-host)) :lower)
 
-(setq *physical-host* (make-win32-host))
+(setq *physical-host* (make-instance 'win32-host))
 
 ;;;
 (define-symbol-macro +long-file-name-prefix+ (quote "\\\\?\\"))
@@ -74,7 +63,7 @@
            (setf start (1+ slash))))
       (values absolute (pieces)))))
 
-(defun parse-win32-namestring (namestring start end)
+(defmethod host-parse ((host win32-host) namestring start end)
   (declare (type simple-string namestring)
            (type index start end))
   (setf namestring (coerce namestring 'simple-string))
@@ -149,7 +138,7 @@
                   type
                   version))))))
 
-(defun parse-native-win32-namestring (namestring start end as-directory)
+(defmethod host-parse-native ((host win32-host) namestring start end as-directory)
   (declare (type simple-string namestring)
            (type index start end))
   (setf namestring (coerce namestring 'simple-string))
@@ -202,10 +191,10 @@
                 (second name-and-type)
                 nil)))))
 
-(defun unparse-win32-host (pathname)
+(defmethod host-unparse-host ((host win32-host) pathname)
   (declare (type pathname pathname)
            (ignore pathname))
-  ;; FIXME: same as UNPARSE-UNIX-HOST.  That's probably not good.
+  ;; FIXME: same as for a UNIX-HOST.  That's probably not good.
   "")
 
 (defun unparse-win32-device (pathname &optional native)
@@ -227,21 +216,21 @@
                (concatenate 'simple-string "\\\\" device)
                (concatenate 'simple-string "//" device))))))
 
-(defun unparse-win32-directory (pathname)
+(defmethod host-unparse-directory ((host win32-host) pathname)
   (unparse-physical-directory pathname #\^))
 
-(defun unparse-win32-file (pathname)
+(defmethod host-unparse-file ((host win32-host) pathname)
   (declare (type pathname pathname))
   (unparse-physical-file pathname #\^))
 
-(defun unparse-win32-namestring (pathname)
+(defmethod host-unparse ((host win32-host) pathname)
   (declare (type pathname pathname))
   (concatenate 'simple-string
                (unparse-win32-device pathname)
                (unparse-physical-directory pathname #\^)
                (unparse-physical-file pathname #\^)))
 
-(defun unparse-native-win32-namestring (pathname as-file)
+(defmethod host-unparse-native ((host win32-host) pathname as-file)
   (declare (type pathname pathname))
   (let* ((device (pathname-device pathname))
          (devicep (not (member device '(:unc nil))))
@@ -311,7 +300,7 @@
        (write-string (unparse-native-physical-file pathname) s)
        (when absolutep
          (let ((string (get-output-stream-string s)))
-           (return-from unparse-native-win32-namestring
+           (return-from host-unparse-native
              (cond ((< (- 260 12) (length string))
                     ;; KLUDGE: account for additional length of 8.3 name to make
                     ;; directories always accessible
@@ -323,12 +312,12 @@
                    (t (subseq string (length +long-file-name-prefix+))))))))
      'simple-string)))
 
-(defun unparse-win32-enough (pathname defaults)
+(defmethod host-unparse-enough ((host win32-host) pathname defaults)
   (unparse-physical-enough pathname defaults #\^))
 
 ;; FIXME: This has been converted rather blindly from the Unix
 ;; version, with no reference to any Windows docs what so ever.
-(defun simplify-win32-namestring (src)
+(defmethod host-simplify-namestring ((host win32-host) src)
   (declare (type simple-string src))
   (let* ((src-len (length src))
          (dst (make-string src-len :element-type 'character))
@@ -407,7 +396,7 @@
                     (position-if #'slashp dst :end last-slash :from-end t)))
                (if prev-prev-slash
                    (setf dst-len (1+ prev-prev-slash))
-                   (return-from simplify-win32-namestring
+                   (return-from host-simplify-namestring
                      (coerce ".\\" 'simple-string)))))))))
     (cond ((zerop dst-len)
            ".\\")

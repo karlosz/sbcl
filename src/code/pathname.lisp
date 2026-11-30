@@ -13,43 +13,34 @@
 
 ;;;; data types used by pathnames
 
-;;; The HOST structure holds the functions that both parse the
-;;; pathname information into structure slot entries, and after
-;;; translation the inverse (unparse) functions.
-(defstruct (host (:constructor nil)
-                 (:copier nil)
-                 (:print-object
-                  (lambda (host stream)
-                    (print-unreadable-object (host stream :type t :identity t)))))
-  (parse (missing-arg)
-   :type (sfunction (string t index) (values t t list t t t))
-   :read-only t)
-  (parse-native (missing-arg)
-   :type (sfunction (string t index t) (values t t list (or simple-string null) (or simple-string null) t))
-   :read-only t)
-  (unparse (missing-arg)
-   :type (sfunction (pathname) simple-string)
-   :read-only t)
-  (unparse-native (missing-arg)
-   :type (sfunction (pathname t) simple-string)
-   :read-only t)
-  (unparse-host (missing-arg)
-   :type (sfunction (pathname) simple-string)
-   :read-only t)
-  (unparse-directory (missing-arg)
-   :type (sfunction (pathname) simple-string)
-   :read-only t)
-  (unparse-file (missing-arg)
-   :type (sfunction (pathname) simple-string)
-   :read-only t)
-  (unparse-enough (missing-arg)
-   :type (sfunction (pathname pathname) simple-string)
-   :read-only t)
-  (unparse-directory-separator (missing-arg) :type simple-string :read-only t)
-  (simplify-namestring (missing-arg)
-   :type (sfunction (simple-string) simple-string)
-   :read-only t)
-  (customary-case (missing-arg) :type (member :upper :lower) :read-only t))
+;;; A HOST both parses the pathname information in a namestring into
+;;; structure slot entries, and after translation does the inverse
+;;; (unparses).
+(defclass host () ())
+
+;;; (Only the cross-compiler keeps these: cold init resets generic functions'
+;;; types.)
+(declaim (ftype (sfunction (t string t index) (values t t list t t t)) host-parse)
+         (ftype (sfunction (t string t index t)
+                           (values t t list (or simple-string null) (or simple-string null) t))
+                host-parse-native)
+         (ftype (sfunction (t pathname) simple-string)
+                host-unparse host-unparse-host host-unparse-directory host-unparse-file)
+         (ftype (sfunction (t pathname t) simple-string) host-unparse-native)
+         (ftype (sfunction (t pathname pathname) simple-string) host-unparse-enough)
+         (ftype (sfunction (t simple-string) simple-string) host-simplify-namestring)
+         (ftype (sfunction (t) (member :upper :lower)) host-customary-case))
+(defgeneric host-parse (host namestring start end))
+(defgeneric host-parse-native (host namestring start end as-directory))
+(defgeneric host-unparse (host pathname))
+(defgeneric host-unparse-native (host pathname as-file))
+(defgeneric host-unparse-host (host pathname))
+(defgeneric host-unparse-directory (host pathname))
+(defgeneric host-unparse-file (host pathname))
+(defgeneric host-unparse-enough (host pathname defaults))
+(defgeneric host-simplify-namestring (host namestring))
+;;; :UPPER or :LOWER
+(defgeneric host-customary-case (host))
 
 ;;; A PATTERN is a list of entries and wildcards used for pattern
 ;;; matches of translations.

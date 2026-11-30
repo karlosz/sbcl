@@ -11,24 +11,12 @@
 
 (in-package "SB-IMPL")
 
-(defstruct (unix-host
-             (:copier nil)
-             (:include host
-                       (parse #'parse-unix-namestring)
-                       (parse-native #'parse-native-unix-namestring)
-                       (unparse #'unparse-unix-namestring)
-                       (unparse-native #'unparse-native-unix-namestring)
-                       (unparse-host #'unparse-unix-host)
-                       (unparse-directory #'unparse-unix-directory)
-                       (unparse-file #'unparse-unix-file)
-                       (unparse-enough #'unparse-unix-enough)
-                       (unparse-directory-separator "/")
-                       (simplify-namestring #'simplify-unix-namestring)
-                       (customary-case :lower))))
+(defclass unix-host (host) ())
+(defmethod host-customary-case ((host unix-host)) :lower)
 
-(setq *physical-host* (make-unix-host))
+(setq *physical-host* (make-instance 'unix-host))
 
-(defun parse-unix-namestring (namestring start end)
+(defmethod host-parse ((host unix-host) namestring start end)
   (declare (type simple-string namestring)
            (type index start end))
   (if (= start end)
@@ -85,7 +73,7 @@
                            nil))
                     name type version))))))
 
-(defun parse-native-unix-namestring (namestring start end as-directory)
+(defmethod host-parse-native ((host unix-host) namestring start end as-directory)
   (declare (type simple-string namestring)
            (type index start end))
   (if (= start end)
@@ -134,7 +122,7 @@
 
 (/show0 "filesys.lisp 300")
 
-(defun unparse-unix-host (pathname)
+(defmethod host-unparse-host ((host unix-host) pathname)
   (declare (type pathname pathname)
            (ignore pathname))
   ;; this host designator needs to be recognized as a physical host in
@@ -143,20 +131,20 @@
   ;; 2002-05-09
   "")
 
-(defun unparse-unix-directory (pathname)
+(defmethod host-unparse-directory ((host unix-host) pathname)
   (unparse-physical-directory pathname #\\))
 
-(defun unparse-unix-file (pathname)
+(defmethod host-unparse-file ((host unix-host) pathname)
   (declare (type pathname pathname))
   (unparse-physical-file pathname #\\))
 
-(defun unparse-unix-namestring (pathname)
+(defmethod host-unparse ((host unix-host) pathname)
   (declare (type pathname pathname))
   (concatenate 'simple-string
                (unparse-physical-directory pathname #\\)
                (unparse-physical-file pathname #\\)))
 
-(defun unparse-native-unix-namestring (pathname as-file)
+(defmethod host-unparse-native ((host unix-host) pathname as-file)
   (declare (type pathname pathname))
   (let ((directory (pathname-directory pathname))
         (seperator-after-directory-p
@@ -196,10 +184,10 @@
             do (write-char #\/ s))
       (write-string (unparse-native-physical-file pathname) s))))
 
-(defun unparse-unix-enough (pathname defaults)
+(defmethod host-unparse-enough ((host unix-host) pathname defaults)
   (unparse-physical-enough pathname defaults #\\))
 
-(defun simplify-unix-namestring (src)
+(defmethod host-simplify-namestring ((host unix-host) src)
   (declare (type simple-string src))
   (let* ((src-len (length src))
          (dst (make-string src-len :element-type 'character))
@@ -276,7 +264,7 @@
                   (position #\/ dst :end last-slash :from-end t)))
              (if prev-prev-slash
                  (setf dst-len (1+ prev-prev-slash))
-                 (return-from simplify-unix-namestring
+                 (return-from host-simplify-namestring
                    (coerce "./" 'simple-string))))))))
     (cond ((zerop dst-len)
            "./")
