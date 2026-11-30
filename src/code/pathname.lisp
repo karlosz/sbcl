@@ -13,25 +13,24 @@
 
 ;;;; data types used by pathnames
 
-;;; The HOST structure holds the functions that both parse the
-;;; pathname information into structure slot entries, and after
-;;; translation the inverse (unparse) functions.
-(defstruct (host (:constructor nil)
-                 (:copier nil)
-                 (:print-object
-                  (lambda (host stream)
-                    (print-unreadable-object (host stream :type t :identity t)))))
-  (parse (missing-arg) :type function :read-only t)
-  (parse-native (missing-arg) :type function :read-only t)
-  (unparse (missing-arg) :type function :read-only t)
-  (unparse-native (missing-arg) :type function :read-only t)
-  (unparse-host (missing-arg) :type function :read-only t)
-  (unparse-directory (missing-arg) :type function :read-only t)
-  (unparse-file (missing-arg) :type function :read-only t)
-  (unparse-enough (missing-arg) :type function :read-only t)
-  (unparse-directory-separator (missing-arg) :type simple-string :read-only t)
-  (simplify-namestring (missing-arg) :type function :read-only t)
-  (customary-case (missing-arg) :type (member :upper :lower) :read-only t))
+;;; A HOST both parses the pathname information in a namestring into
+;;; structure slot entries, and after translation does the inverse
+;;; (unparses).
+(defclass host () ())
+(defmethod print-object ((host host) stream)
+  (print-unreadable-object (host stream :type t :identity t)))
+
+(defgeneric host-parse (host namestring start end))
+(defgeneric host-parse-native (host namestring start end as-directory))
+(defgeneric host-unparse (host pathname))
+(defgeneric host-unparse-native (host pathname as-file))
+(defgeneric host-unparse-host (host pathname))
+(defgeneric host-unparse-directory (host pathname))
+(defgeneric host-unparse-file (host pathname))
+(defgeneric host-unparse-enough (host pathname defaults))
+(defgeneric host-simplify-namestring (host namestring))
+;;; :UPPER or :LOWER
+(defgeneric host-customary-case (host))
 
 ;;; A PATTERN is a list of entries and wildcards used for pattern
 ;;; matches of translations.
