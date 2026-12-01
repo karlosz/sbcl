@@ -134,6 +134,7 @@
         (write (slot-value self 'object) :stream stream))
       (print-unreadable-object (self stream :type t :identity t))))
 
+;;; TODO: move these print-objects back to where they belong/used to be.
 (in-package "SB-C")
 (defmethod print-object ((self policy) stream)
   (if *print-readably*
