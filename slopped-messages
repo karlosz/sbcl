@@ -1,0 +1,2885 @@
+This is a log of the commit messages Claude generated for pcl
+bootstrapping while iterating.
+
+WIP pcl: Build CLOS on the host and write it into the cold core
+
+Genesis now writes PCL's class hierarchy, generic functions, methods and
+discriminating functions, built by host PCL at the end of make-host-2, so
+CLOS works from the start of cold init.  The boot state starts COMPLETE and
+cold init no longer links or repairs what genesis wrote.
+
+Host PCL dispatches its generic functions with the host's own CLOS
+(src/cold/host-pcl-dispatch.lisp): each PCL class has an empty host class
+to dispatch on, and PCL's DEFMETHODs and accessors are translated from the
+source into host methods.  It loads PCL proper in two passes, definitions
+first and then the real DEFCLASS/DEFGENERIC/DEFMETHOD forms, so PCL needs
+no early generic functions.  These are deleted: the early functions and
+methods, MAKE-EARLY-GF, *!GENERIC-FUNCTION-FIXUPS* (now plain DEFMETHODs
+in fixup.lisp), !FIX-EARLY-GENERIC-FUNCTIONS, the early accessors, and
+boot.lisp's interim definitions.
+
+After pass 2, PCL's protocol makes the classes of the meta-braid again;
+they keep the braid's wrappers.  The braid builder and ecd.lisp are now
+host PCL's only (src/cold/host-pcl-braid.lisp, ecd.lisp :not-target), and
+the target gets the slot index constants as values.
+
+State: build 43 (braid classes made by the protocol) passes the test
+suite except REMOVING-A-CLASS (a conservative stack root, not a heap
+path); the move of the braid builder to host-only (build 44) is not yet
+tested.  Open: the target's dispatch code loses THE/type declarations
+(FIXME in host-pcl.lisp).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove the boot state
+
+**BOOT-STATE** and its states (NIL, EARLY, BRAID, COMPLETE) are gone.
+On the target PCL is always complete now that genesis writes it, so its
+47 tests ask (PCL-READY-P), a macro that is T there and folds away.  It is
+NIL in the cross-compiler's copy of PCL's definitions, whose macros must
+not count on classes while they expand PCL's code, and host PCL makes it
+true for its pass 2.
+
+Host PCL used the BRAID state while it initialized its generic functions,
+so that what they cache of COMPUTE-APPLICABLE-METHODS and of
+MAKE-METHOD-LAMBDA did not consult those functions before they had
+methods.  Those two places now test for that directly (no methods yet:
+only the standard behaviour is possible), and pass 2 recomputes the
+caches once all methods exist.
+
+Build 45 passes the test suite except REMOVING-A-CLASS, as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: host PCL makes the structure and condition classes
+
+Genesis writes all 581 structure and condition classes host PCL makes,
+with their classoids.  Fixup's sweep fills a condition class's slots
+with SHARED-INITIALIZE (its slots are known once DEFINE-CONDITION has
+run in cold init; REINITIALIZE-INSTANCE would make reader methods
+before late-condition.lisp) and installs each structure's lazily
+compiled slot mapper, as when PCL made the class.  The bootstrap
+defstruct hook and its delayed accessor fragments are gone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: PRINT-OBJECT and MAKE-LOAD-FORM are real from the start
+
+Host PCL makes the methods of the early DEFMETHOD (print.lisp etc.) on
+PRINT-OBJECT and MAKE-LOAD-FORM as real methods of the generic functions
+genesis writes, so their placeholder functions and the warm install of
+those methods are gone.  FOP-MSET now carries each early method's lambda
+list and source location, recorded when the cross-compiler expands it;
+!INSTALL-COLD-METHOD makes a method from its fast function, on the host
+and for warm load's remaining generic functions (the stream ones).
+
+Cold init prints before the type system or PCL's toplevel forms are set
+up, so the host also gives PRINT-OBJECT its discriminating function with
+a cache for every class it knows, which genesis writes.  For that code
+to run that early, genesis fills **PRIMITIVE-OBJECT-LAYOUTS** itself
+(LAYOUT-OF), and load-time values of globals in what host PCL
+cross-compiles are read when needed, as cold init computes load-time
+values only with its toplevel forms.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove the initial methods
+
+All the early DEFMETHOD's methods are real methods of generic functions
+genesis writes: the stream ones (CLOSE, OPEN-STREAM-P, ...) too, of
+Gray streams' STREAM-FUNCTION, made by host PCL.  So the single-dispatch
+initial methods, genesis's sort of them, *!DEFERRED-METHODS* and warm
+load's !INSTALL-CROSS-COMPILED-METHODS are gone; !EARLY-LOAD-METHOD only
+keeps the method's function in the code.  Each such generic function
+gets a discriminating function with a cache for every class host PCL
+knows, as cold init calls them before PCL's toplevel forms.
+
+For now the stream generic functions and STREAM-FUNCTION are defined in
+generic-functions.lisp, and the three early DOCUMENTATION methods moved
+to documentation.lisp (DOCUMENTATION's generic functions are warm
+load's): definitions should rather stay where they are, as records the
+cross-compiler dumps.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Definitions in place: methods made of what the dump records
+
+The cross-compiler's dump of each DEFMETHOD's function (FOP-MSET) now
+records its lambda list, source location and initargs: the plists of
+PCL proper's methods go with their functions through genesis, instead
+of a file that make-host-2 wrote (which a parallel make-host-2 lost).
+
+env.lisp, print-object.lisp and Gray streams' two files are cross-
+compiled (:PCL-TARGET-ONLY): host PCL makes their classes and generic
+functions from their DEFCLASSes and DEFGENERICs, and their methods from
+those records, so the methods' bodies never run on the host.  Their
+definitions stay where they were, minus the FMAKUNBOUNDs and installs of
+early methods, and generic-functions.lisp is PCL's own again.  Host PCL
+finalizes the classes it makes of them, which Gray streams' toplevel
+MAP-ALL-CLASSES did.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: documentation.lisp is cold, without the docstring collector
+
+documentation.lisp is cross-compiled (:PCL-TARGET-ONLY), with its three
+early methods back in target-package.lisp and policy.lisp.  Host PCL
+gives DOCUMENTATION and (SETF DOCUMENTATION) their dispatch nets
+(MAKE-DISPATCH-DFUN), as their EQL specializers are beyond a cache of
+classes, so cold init sets docstrings with them from its first toplevel
+form, and the collector, *!DOCSTRINGS* and the replay are gone.
+
+For PCL's code to run that early:
+- the load-time values, fixups and named constants of PCL's files and of
+  what host PCL cross-compiles come before cold init's toplevel forms;
+- genesis writes PCL's state, its structures and data included, not only
+  the globals that hold PCL objects;
+- genesis links the layouts of the structure classoids it writes to them;
+- cold init makes PCL's random state (*PCL-MISC-RANDOM-STATE*);
+- DEFAULT-SECONDARY-DISPATCH-FUNCTION is a template, so genesis writes it.
+
+Also: the functions host PCL stands in for cross-compiled methods were
+all one object (a lambda closing over nothing), which mapped every such
+method to the same function; COLD-SYMBOL-FUNCTION takes (SETF x) names;
+documentation's helpers RANDOM-DOCUMENTATION etc. moved there from
+defcombin.lisp.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL makes every generic function's dfun
+
+Every generic function genesis writes has the discriminating function
+PCL itself would compute once booted (UPDATE-DFUN on the host): the
+final one of PCL's own generic functions, the initial one of the others,
+rather than none until cold init first calls it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: defcombin, call-next-method and sequence are cold
+
+defcombin.lisp is PCL proper, loaded by host PCL: its methods are made
+there, while the target runs its toplevel forms as well (its table of
+method combinations, whose constructors genesis cannot write).  call-
+next-method.lisp and sequence.lisp are target-only.  Host PCL also sets
+ctor.lisp's *THE-SYSTEM-SI-METHOD* and *THE-SYSTEM-II-METHOD*, which the
+target set on first use.
+
+Along the way:
+- SB-SEQUENCE has its SEQUENCE nickname from the start (exports.lisp),
+  which sequence.lisp's source uses;
+- the host's dispatch skips methods EQL-specialized (defcombin's on
+  *STANDARD-METHOD-COMBINATION*), which are PCL's methods all the same;
+  the dump finds their functions by the specializers' values;
+- the host's FIND-METHOD-COMBINATION stand-in is an :AROUND method for
+  before defcombin's table has STANDARD and OR;
+- globals holding an empty table are the target's toplevel forms' to make;
+- RANDOM-DOCUMENTATION etc. are back in defcombin.lisp.
+
+precom1.lisp and precom2.lisp are still warm.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove precom1.lisp and precom2.lisp
+
+Host PCL makes every generic function's discriminating function, and
+genesis writes the function generators, dfun constructors and ctors
+that took, which precom2.lisp precompiled at warm load.  Of the rest,
+the *!REMOVABLE-SYMBOLS* entry of *BUILT-IN-CLASSES* is defs.lisp's,
+host PCL gives SEQUENCE its prototype, and the prototypes' checks are a
+test (clos.pure's :SYSTEM-CLASS-PROTOTYPES).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Genesis writes the method combinations' table
+
+defcombin.lisp's table of method combinations is a lazy table whose
+entries genesis writes (!GENESIS-TABLE), its constructors template-
+lambdas, so the target no longer runs that file's toplevel forms again
+and DEFINE-METHOD-COMBINATION of PCL's own is the host's only.  The
+combinations' sets of generic functions, which genesis writes as lists,
+become sets at the end of cold init.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove *!DELAYED-DEFMETHOD-ARGS*
+
+It kept PRINT-OBJECT on its initial discriminating function until warm
+load added its methods; genesis writes them all, and host PCL gives
+PRINT-OBJECT its discriminating function.  PRINT-OBJECT's special case
+in COMPUTE-DISCRIMINATING-FUNCTION no longer takes a final dfun that has
+no cache (one of few methods) for its remembered cache.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: The cross-compiler loads PCL's DEFMETHOD support files
+
+low.lisp through vector.lisp (and ecd.lisp, defclass.lisp ahead of
+defs.lisp) are ordinary build-order entries flagged :HOST-DEFINITIONS:
+make-host-1 compiles and loads them, muffling the diagnostics about
+their target code, so the cross-compiler has PCL's macros, DEFMETHOD
+among them, from the start.  host-pcl-defs.lisp no longer loads their
+definitions; until boot.lisp the target still gets the early DEFMETHOD.
+
+The CLOS names PCL defines are shadowed (*PCL-SHADOWS*); the
+cross-compiler's own uses of the host's CLOS say CL:.  PCL's
+definitions that only the target can have are #-sb-xc-host: its
+FIND-CLASS and ENSURE-GENERIC-FUNCTION, its function name syntaxes and
+compiler transforms.  Host PCL shares the SB-PCL symbols seen before
+those files, keeps the structures they define as they are, and finds
+method functions by the CL names of the shadowed ones.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove the early DEFMETHOD
+
+With PCL's DEFMETHOD in the cross-compiler from the start, the files
+before boot.lisp use it too.  Host PCL makes their methods from the
+records of the cross-compiled functions, as it does for the files whose
+bodies are the target's only: the target gets a DEFMETHOD's compile-time
+effects and its function, but does not load it.  The records of the files
+before boot.lisp say :EARLY, for the generic functions that cold init
+calls before PCL's toplevel forms.
+
+early-defmethod.lisp is gone, and its parsing of DEFMETHOD is back in
+boot.lisp; host PCL uses the cross-compiler's.  The macros and the
+declarations of PCL's files that the cross-compiler loads are its own
+from the start, and the code walker knows %PRIMITIVE.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove host-pcl-defs.lisp's loader of PCL's definitions
+
+slots-boot.lisp, combin.lisp, dfun.lisp and ctor.lisp are
+:HOST-DEFINITIONS too, and PCL's other files need none of their
+definitions in the cross-compiler: their macros are the target's.  The
+cross-compiler's generic function stand-ins are boot.lisp's own again,
+for the cross-compiler only.  make-host-1 lets the host fail to compile
+the definitions that only the target has.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL's wrappers are the cross-compiler's layouts
+
+The cross-compiler's LAYOUT on the host keeps the flags, bitmap, slot
+table and PCL's information of the layouts of PCL's classes, as the
+target's does.  Host PCL makes those layouts instead of HOST-WRAPPER
+proxies, so PCL's own code reads them with the layout accessors: eight
+renames are gone, and genesis writes them from the same slots.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL's instances are the cross-compiler's
+
+Their structures are in cross-pcl.lisp, and the cross-compiler's
+LAYOUT-OF, %INSTANCE-LAYOUT, %FUN-LAYOUT, FUNCTION-WITH-LAYOUT-P and
+%FUNCALLABLE-INSTANCE-FUN know them, so host PCL renames none of those
+nor %INSTANCEP.  Only host PCL's own dispatch and type tests tell the
+host's structures apart from the target's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: The cross-compiler shadows all of CLOS's names that PCL defines
+
+*PCL-SHADOWS* has the rest of them (DEFMETHOD, PRINT-OBJECT,
+MAKE-INSTANCE, ...).  To the host they still mean its CLOS: SB-XC's
+DEFMETHOD defines the method of the CL generic function, so the
+cross-compiler's PRINT-OBJECT methods of its structures stay as they
+are, and the functions call their CL namesakes.  Genesis keys PCL's
+template functions by the CL names too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL is loaded into SB-PCL
+
+SB-PCL-HOST is gone.  What host PCL loads of PCL's files replaces what the
+cross-compiler loaded of them (:HOST-DEFINITIONS), whose variables it
+unbinds and whose proclamations it undoes first; the cross-compiler's
+other definitions and the substrate's (host-pcl.lisp, host-pcl-shims.lisp)
+stay.  Other packages' names that PCL defines are still read as shadows,
+and genesis maps only those back.  The snapshot of SB-PCL's symbols that
+the two copies used to share is gone with it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: The cross-compiler shadows PCL's classes that CL names
+
+STANDARD-CLASS, GENERIC-FUNCTION, ... (*PCL-CLASS-SHADOWS*) are SB-XC's,
+and to the host they are types of host PCL's objects (cross-pcl.lisp), as
+are all of PCL's classes once host PCL makes them: TYPEP of PCL's code
+compiled for the host asks host PCL.  The host's DEFMETHOD maps
+specializers to CL's names, for the host's classes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL's TYPEP is the host's
+
+With PCL's classes the host's types, host PCL's code no longer renames
+TYPEP, TYPECASE and ETYPECASE.  A standard instance's proxy is a host
+CLOS instance rather than a structure, so that it is no STRUCTURE-OBJECT
+(SHARED-INITIALIZE asks); the cross-compiler's %INSTANCEP counts it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove host PCL's debug-information renames
+
+No file host PCL loads calls them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL defines CLOS's SB-XC functions
+
+PCL's definitions of CLOS's names (*PCL-SHADOWS*) are of the SB-XC
+symbols themselves, as in the cross-compiler, rather than of |CL:name|
+shadows: host PCL replaces the cross-compiler's host stand-ins
+(cross-misc.lisp, cross-early.lisp's DEFMETHOD) at genesis time.  Names
+genesis has as CL's are SB-XC's to host PCL; the host's CLOS that the
+dispatch layer uses says CL:.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL's layouts need four renames fewer
+
+LAYOUT-FOR-PCL-OBJ-P and ORDER-LAYOUT-INHERITS are the cross-compiler's
+(no more re-reading class.lisp's), and SET-LAYOUT-INHERITS and the
+bitmap's %RAW-INSTANCE-SET/SIGNED-WORD are cross-pcl.lisp's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL's classoids are plain cross-compiler classoids
+
+MAKE-STANDARD-CLASSOID, CLASSOID-LAYOUT and CLASSOID-PCL-CLASS are the
+cross-compiler's: host PCL's tables of its classoids' layouts and of
+their classes are gone, and the dump finds PCL's classoids from its
+layouts and classes.  Genesis leaves a classoid's PCL class to the dump,
+as it does its layout.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL's FIND-CLASSOID is the cross-compiler's
+
+PCL's classes' classoids are in the cross-compiler's type system, as in
+the target: (SETF FIND-CLASSOID) files them, and the meta-braid takes the
+placeholder classoids that pre-warm.lisp made for cross-compiled code.
+Host PCL knows its classoids by its layouts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL's classes are in the cross-compiler's classoid cells
+
+FIND-CLASS keeps PCL's classes in their names' classoid cells, as the
+target's does, rather than in a table of host PCL's: braid.lisp walks the
+cells, and FIND-CLASS-FROM-CELL and CLASSOID-CELL-PCL-CLASS are PCL's
+and the cross-compiler's own.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host environments are the host's to the cross-compiler
+
+The cross-compiler's operators on environments (MACROEXPAND,
+MACRO-FUNCTION, COMPILER-MACRO-FUNCTION, CONSTANTP and
+CONSTANT-FORM-VALUE, GET-SETF-EXPANSION, COERCE-TO-LEXENV, the code
+walker, SAFE-CODE-P) treat one that is not a LEXENV as the host's: what
+host PCL runs of PCL's code has the host's environments, which it walks
+its own way (HOST-WALK-FORM).  Its renames of these are gone, as are
+those of LAYOUT-DD, LAYOUT-SLOT-TABLE (the cross-compiler's layouts
+keep their slot tables) and THREAD-CURRENT-ARENA (none on the host).
+Code without an environment gets the target's CONSTANTP, which makes
+two more of host PCL's cross-compiled constructors.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL uses the cross-compiler's copy of PCL's files
+
+Host PCL no longer loads the :HOST-DEFINITIONS files again: it runs
+what make-host-1 compiled of them, and loads from them only what the
+cross-compiler's copy lacks (the CLOS functions under #-sb-xc-host,
+SB-XC's macros, *BUILT-IN-CLASSES*, ctor's funcallable structures).
+
+For that, make-host-1 has what PCL's files need on the host: CAS,
+MIXF, WITHOUT-ARENA and the recursive system lock in cross-misc.lisp,
+the code walker's host walk in cross-pcl.lisp, PCL-READY-P on a host
+variable, TEMPLATE-LAMBDA's host expansion, the slot vectors of
+proxies through %INSTANCE-REF and %FUNCALLABLE-INSTANCE-INFO, and a
+hook for SYMBOL-HASH, which genesis points at the target's hashes.
+
+At genesis, host PCL renames what that code makes (macro expansions,
+host compiles) as it renames loaded forms, gets condition classes for
+the target's conditions, gives shim definitions to the real names the
+host lacks, and wraps the cross-compiler's definitions where it used
+to rename loaded ones.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: The cross-compiler has PCL proper's functions and macros
+
+PCL proper's files (braid.lisp to defcombin.lisp) are :HOST-DEFINITIONS
+:DEFINITIONS-ONLY: make-host-1 compiles their functions and macros of
+PCL's names (PCL-HOST-DEFINITION-FORM-P), and host PCL, which runs the
+rest of them in two passes, no longer loads those again.  It skips the
+toplevel forms make-host-1 noted it compiled (*PCL-COMPILED-FORMS*).
+
+Left to host PCL: classes, generic functions and methods, variables,
+toplevel actions, anything with LOAD-TIME-VALUE (pass 2's generic
+functions), and definitions of names the cross-compiler defines itself
+(cross-type.lisp's stand-ins).
+
+For those definitions, make-host-1 has the setf of SB-XC:SLOT-VALUE
+(cross-pcl.lisp), and the host gets the cross-compiler's macros of
+CLOS's names (WITH-SLOTS ...) after each PCL file.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Real classoids of the meta-braid replace pre-warm's fakes
+
+Once defs.lisp has made the early class definitions, the cross-compiler
+makes the classoids of the meta-braid's classes (class-init.lisp) with
+their superclasses, and registers their layouts, so it knows how PCL's
+classes relate: (SUBTYPEP 'STANDARD-GENERIC-FUNCTION 'GENERIC-FUNCTION)
+used to be false to it.  Host PCL takes them over as it took the fakes.
+The dump leaves out the cross-compiler's own subclass entries of the
+classoids it writes, which it writes itself.
+
+pre-warm.lisp's class predicates are the host's too, calling
+HOST-PCL-TYPEP: host-pcl-shims.lisp's copies go.
+
+CLASS-DEPTHOID in genesis, which sorted the initial methods, goes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL renames nothing in PCL's code
+
+The renames of *HOST-PCL-RENAMES* and *HOST-PCL-CALL-RENAMES* go: the
+definitions genesis installs for the cross-compiler's copy of PCL's
+files (FIND-CLASS, SYMBOL-PACKAGE, PACKAGE-NAME, the layouts of PCL's
+classes) serve the code host PCL loads too.
+
+What renaming did for the rest:
+- boot.lisp's macros of CLOS's names (DEFMETHOD, WITH-SLOTS, ...) become
+  the host's where boot.lisp defines them, as the cross-compiler's
+  expanders, DEFMETHOD's without host-pcl-defs.lisp's wrapper;
+- !DEFSTRUCT-WITH-ALTERNATE-METACLASS is a host macro of the host's
+  funcallable structures;
+- WARN is the host's, now that the target's conditions have host classes;
+- host-pcl-braid.lisp calls HOST-MAKE-CONDITION itself.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL shadows only other packages' generic functions
+
+Host PCL read every other package's name that PCL's files and the shims
+define as a shadow in SB-PCL-SHADOW.  Only those of generic functions
+(SB-GRAY's, SB-SEQUENCE's, CL's CLOSE, ...) and DEFINE-METHOD-COMBINATION
+need one: making a generic function notes it in the cross-compiler's
+info, which is the target's, and the host uses CLOSE and MAKE-LOAD-FORM
+meanwhile.  PCL's and the shims' functions of other packages' names are
+of names the host lacks, so they are defined as such.
+
+The shadows are |PACKAGE:name| in SB-PCL; SB-PCL-SHADOW and the copying
+of the shims' definitions to the real names go.  So do the shims the
+cross-compiler has already (POSQ, INTERNED-SYMBOL-P, its lock macros,
+DEFINE-FUNCTION-NAME-SYNTAX), and its FUNCALLABLE-INSTANCE-P knows host
+PCL's funcallable objects.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL reads none of the files the cross-compiler has
+
+Host PCL loaded the files the cross-compiler compiles whole (low.lisp
+to ctor.lisp, ecd, defs, class-init) again for five forms and the
+dispatch notes of defs.lisp's classes.  Now:
+
+- the cross-compiler's copy of boot.lisp has ENSURE-GENERIC-FUNCTION as
+  REAL-ENSURE-GENERIC-FUNCTION, which host PCL installs;
+- host PCL makes ctor.lisp's funcallable structure itself, as it did
+  pre-warm.lisp's;
+- *BUILT-IN-CLASSES* is made from the cross-compiler's;
+- the dispatch notes of the meta-braid's classes are made from their
+  early definitions;
+- boot.lisp's macros of CLOS's names are the host's from the start;
+- of CLOS's names, host PCL undefines only the host stand-ins that PCL's
+  files left (*PCL-STAND-INS*, noted before the first of them), so the
+  copy's INVALID-METHOD-ERROR etc. stay.
+
+The reused-file filter, the early DEFMETHOD list and the
+before-boot.lisp test of the dispatch notes go.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL runs low.lisp's operators on instances
+
+The substrate's CLOS-SLOTS-REF, STD-INSTANCE-P, FSC-INSTANCE-P,
+STD-INSTANCE-SLOTS, FSC-INSTANCE-SLOTS, GET-SLOTS and GET-SLOTS-OR-NIL
+go: the cross-compiler's copy of low.lisp has them, over %INSTANCEP,
+%INSTANCE-REF, %FUNCALLABLE-INSTANCE-INFO and FUNCALLABLE-INSTANCE-P,
+which know host PCL's proxies.  Likewise ALLOCATE-STANDARD-INSTANCE is
+class-init.lisp's, given %NEW-INSTANCE and %INSTANCE-SET of proxies
+(cross-pcl.lisp), and +SLOT-UNBOUND+ slot-name.lisp's on the host too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: One writer for layouts in host PCL's dump
+
+PCL's layouts and the cross-compiler's were written by two cases of
+HOST-PCL-TO-CORE that differed only in what they reuse and which slots
+they write.  One case writes both: a cross-compiler's layout that
+genesis has already is its cold layout; PCL's also get their classoid
+and %INFO; the empty slot table is a built-in classoid's.  (The cold
+layout a class's current layout reuses is looked up after its inherits,
+which may make it.)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Genesis files only its name's classoid in a cell
+
+CTYPE-TO-CORE put every classoid it wrote in its name's cell, and host
+PCL's dump undid that for classoids of old layouts.  Now genesis files
+a classoid only if it is its name's, so the dump writes PCL's classoids
+and the cross-compiler's with one case: the core's copy or
+CTYPE-TO-CORE's, then its class, and its layout for PCL's.  (Setting the
+type's kind was (SETF FIND-CLASSOID)'s already.)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Revert "The cross-compiler has PCL proper's functions and macros"
+
+This reverts commit 23accb46ed.  None of the later changes depend on
+it: host PCL loads PCL proper's definitions again, with the rest of
+those files, and the :DEFINITIONS-ONLY stub, its form keys, the host's
+setf of SB-XC:SLOT-VALUE and make-host-1's bridging of CLOS's macros go
+with it.  Genesis still reads none of the files the cross-compiler
+compiles.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove host PCL's substrate table and HOST-REAL- rewriting
+
+Host PCL kept every definition it had when it loaded the shims from
+being redefined by PCL's files (*HOST-PCL-SUBSTRATE*, 1673 names), and
+could load PCL's definitions as HOST-REAL-name for wrappers of its own.
+Only five of its definitions are of names PCL's loaded files define, now
+in *HOST-PCL-PROVIDED*, and no definition is rewritten anymore.  The
+shims are loaded as an ordinary file, and the wrapped
+MAKE-METHOD-INITARGS-FORM-INTERNAL1 is the cross-compiler's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: DEFINE-METHOD-COMBINATION is one of CLOS's SB-XC names
+
+Like DEFMETHOD and DEFGENERIC, PCL's DEFINE-METHOD-COMBINATION is
+SB-XC's in the cross-compiler (*PCL-SHADOWS*), which genesis writes as
+CL's, so host PCL defines it without a shadow of its own.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: The host's NAMED-LAMBDA keeps the name; no translation
+
+Host PCL rewrote every NAMED-LAMBDA it loaded or compiled into a host
+LAMBDA under HOST-NAMED, and the dump rewrote those back.  PCL writes
+NAMED-LAMBDA as a macro form only, so the host's macro (cross-misc.lisp)
+now notes the name itself (HOST-NAMED, cross-pcl.lisp), PCL-COMPILE
+compiles a NAMED-LAMBDA as the LAMBDA it is, and the dump takes code
+host PCL made by its NAMED-LAMBDA.  fngen.lisp's function generator
+makes its function with CODE itself rather than (FUNCTION ,CODE), which
+is the same for the target, and SB-XC:COMPILE knows that closure.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL keeps the types of the code it loads and compiles
+
+Host PCL dropped THE, TRULY-THE and type declarations from every form it
+loaded, and optimization and lambda-list declarations from what it
+compiles, as the host's objects are proxies.  Neither is needed: the
+host's types of PCL's objects are host PCL's own (cross-pcl.lisp), and
+the host learns the two declarations of PCL's DEFMETHODs.  The code
+host PCL builds from these forms, which SB-XC:COMPILE writes for the
+target too (discriminating functions, function generators), keeps its
+types, as the FIXME at the stripping noted it should.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL neither expands DEFCLASS nor untypes DEFSTRUCTs itself
+
+The host's DEFCLASS (defclass.lisp's, which binds the policy the
+cross-compiler's expander consults) expands what host PCL loads, as
+HOST-PCL-EXPAND did by hand, and the slots of PCL's structures keep
+their types, which host PCL's objects satisfy.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: PCL's generic functions of CL's names are SB-XC's
+
+CLOSE and the other Gray stream functions of CL's names, DOCUMENTATION
+and MAKE-LOAD-FORM are among CLOS's SB-XC names (*PCL-SHADOWS*), like
+PRINT-OBJECT: host PCL defines them, genesis writes them as CL's, and
+the cross-compiler calls CL's (cross-misc.lisp's stand-ins, and CL:
+where it runs them while host PCL does: its COMPILE-FILE and fasl
+output, genesis's package docstrings).
+
+The cross-compiler's own MAKE-LOAD-FORM, which its dumper calls, was
+SB-XC:MAKE-LOAD-FORM.  It is XC-MAKE-LOAD-FORM now: SB-XC:DEFMETHOD
+gives it the :XC methods (!SET-LOAD-FORM-METHOD's, and the
+classoid's), as it gives CL's names the others.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: No shadows in host PCL, and no HOST-PCL-RENAME
+
+With CL's names of PCL's generic functions SB-XC's, host PCL needs no
+shadows of its own: its other generic functions of other packages'
+names (SB-GRAY's, SB-SEQUENCE's, ...) are of names the host lacks, and
+what making them writes in the cross-compiler's info doesn't reach the
+target, whose info genesis makes itself (the target's info for all of
+those names is as before).  So the shadows, HOST-PCL-RENAME, the
+macroexpansion hook that applied it, and the mappings from shadows
+back to the target's symbols go.  Data from genesis, whose CLOS names
+are CL's, is mapped to SB-XC's (HOST-PCL-CANONICAL).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove dead host PCL code and the early-version reader
+
+host-pcl-defs.lisp read all of PCL proper again to find DEFUNs of names
+PCL later makes generic (*HOST-PCL-EARLY-VERSIONS*), which the target
+doesn't get: only combin.lisp's COMPUTE-EFFECTIVE-METHOD and
+slots-boot.lisp's ENSURE-ACCESSOR are left, now #+SB-XC-HOST.  Also
+gone: CHECK-DISPATCH and MENTIONS-NAME-P (unused), the record of the
+cross-compiler's copy's definitions (*XC-PCL-DEFINITIONS*, unused since
+the macroexpansion hook went), and host PCL's second definition of the
+strict SYMBOL-PACKAGE and PACKAGE-NAME, which host-pcl-defs.lisp makes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL doesn't proclaim class.lisp's globals again
+
+HOST-PCL-TARGET-PROCLAMATIONS read class.lisp to proclaim the
+*THE-CLASS-...* variables GLOBAL in the cross-compiler, which compiling
+class.lisp for the target has done by genesis.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: PCL's source marks the toplevel forms host PCL treats apart
+
+Host PCL and the target's compile of PCL's files found the forms that
+are the target's, those that hook PCL into the system, those that
+capture generic functions (LOAD-TIME-VALUE) and the code PCL
+precomputes by walking every form for certain symbols.  Instead, the
+few such forms say so (pre-warm.lisp): !TARGET-ONLY, !AFTER-PCL-BOOTSTRAP
+(the target's !TARGET-FORM), !CAPTURING and !PRECOMPUTE, which host PCL
+and the target's compile tell by their heads.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove host readers of funcallable instances that nothing calls
+
+%FUN-LAYOUT, FUNCTION-WITH-LAYOUT-P and the %FUNCALLABLE-INSTANCE-FUN
+reader have no caller on the host: PCL's code that uses them is the
+target's, or is replaced by the shims (SET-FUNCALLABLE-INSTANCE-FUNCTION).
+Likewise the shims' PCL-INSTANCE-P.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove the check that host PCL leaves the cross-compiler's definitions alone
+
+It snapshotted every function, macro and SETF function of every other
+package before host PCL ran and compared them after.  Host PCL now
+defines CLOS's names as SB-XC's and the rest in SB-PCL, so the check
+guards against nothing the build does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: slots-boot.lisp marks the definitions that host PCL defers
+
+Pass 1 ran every definition under a macroexpand hook, which deferred the
+form to pass 2 when a macro's expander called an undefined function.
+The only such forms are slots-boot.lisp's accessor method functions,
+whose MAKE-METHOD-FUNCTION calls MAKE-METHOD-LAMBDA as it expands, so
+they are !CAPTURING now, like the others pass 2 makes once PCL's generic
+functions exist, and the hook is gone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: braid.lisp marks its walk over the classoid cells
+
+Pass 2 runs braid.lisp's LOOP that links classoids to their classes
+before everything else.  Host PCL found it as any LOOP of braid.lisp,
+binding a variable to the file being loaded; now the form is
+!LINK-CLASSOIDS, a pre-warm.lisp marker like the others.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove pass 1's cases for forms PCL no longer has
+
+No toplevel form of the files host PCL loads is UNLESS FBOUNDP, nor
+DEFTYPE, DEFSETF, DEFINE-THREAD-LOCAL or HOST-FUNCALLABLE-STRUCTURE, and
+host-pcl-load takes IN-PACKAGE before pass 1 sees it.
+|CL:FDEFINITION| was the rename walker's.  HOST-PCL-BUILD-1 is folded
+into HOST-PCL-BUILD.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: One filter macro for the toplevel forms of a MACROLET
+
+!FILTERED and !FILTERED-TARGET-ONLY expanded the local macros the same
+way and differed only in the filter they applied, so !FILTERED takes
+:TARGET-ONLY for the second.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: The dump calls HOST-OWN-CLASSOID-P itself
+
+HOST-PCL-OWN-CLASSOID-P only called it.  A comment that named the
+substrate says what makes those recipes now (REGISTER-ECD-FUNCTIONS).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove host PCL's fallbacks for building without SB-XC:COMPILE
+
+Host PCL always runs where the cross-compiler can compile PCL's code
+(genesis-2 in make-host-2), and without SB-XC:COMPILE nothing could
+stand for the functions PCL compiles in the core anyway.  So
+PCL-COMPILE always cross-compiles, the early class definitions'
+functions are always cross-compiled, and *HOST-FUNCTION-RECIPES*, whose
+recipes named target functions that don't exist, is gone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: make-genesis-2 runs genesis in a fresh host again
+
+The second genesis runs PCL's bootstrap on the host, which needs the
+cross-compiler as make-host-2 leaves it.  make-genesis-2.lisp gets that
+by compiling the target files for effect only (compile-cold-sbcl.lisp
+with no file to compile), as a parallel make-host-2 does in its parent,
+after loading host-pcl-defs.lisp.  It used to stop in the meta-braid,
+and the script exited 0 anyway.  Like a parallel build, compiling for
+effect only skips PROCLAIM's check of an FTYPE against the derived type,
+which isn't derived; it signalled a condition the host doesn't have.
+
+The core it writes warms up and passes the tests as make-host-2's does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Pass 1's definers are the ones the files host PCL loads have
+
+DEFPARAMETER, DEFCONSTANT-EQX, PROCLAIM, DEFGLOBAL, DEFINE-COMPILER-MACRO,
+DEFINE-SYMBOL-MACRO and DEFINE-WALKER-TEMPLATE head no toplevel form of
+braid.lisp to defcombin.lisp or host-pcl-braid.lisp.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: CLOS's definitions wait for pass 2 themselves
+
+Pass 1 told definitions from the rest by the shape of each toplevel
+form: a list of definers, a walk into LET, FLET, PROGN and the like, and
+MACROLETs split in two.  Now it evaluates every form, and while it does,
+*MACROEXPAND-HOOK* turns DEFCLASS, DEFGENERIC, DEFMETHOD and
+DEFINE-METHOD-COMBINATION (SB-XC's) and pre-warm.lisp's markers into
+their deferral, wherever they are: a MACROLET's DEF making a DEFMETHOD
+waits along with the MACROLET's definitions.  The eight toplevel effects
+of PCL proper that need its classes are marked !AFTER-CLASSES.
+
+Genesis writes the same objects as with the old pass 1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: braid.lisp's classoid links wait with the !CAPTURING forms
+
+Pass 2 had a list of its own for braid.lisp's walk over the classoid
+cells, run before PCL's generic functions are made.  What needs it is
+their initialization, so it waits with the !CAPTURING forms, which run
+once the generic functions exist and before they are initialized.  Its
+marker stays apart: unlike !CAPTURING's definitions, the target never
+runs it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove slots-boot.lisp's !CAPTURING
+
+slots-boot.lisp is the cross-compiler's (:HOST-DEFINITIONS), which host
+PCL does not load, so the marker did nothing; contrary to 91225c0f59,
+the macroexpand hook that it replaced deferred no form at all.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL loads PCL's files with LOAD
+
+Host PCL read PCL's files itself, told IN-PACKAGE, the definitions it
+has its own of, (CAS place) functions and CL's conditions by their
+shape, read the dispatch's methods out of PROGNs and MACROLETs, and
+walked the target-only files for their DEFCLASSes and DEFGENERICs.
+Now it LOADs each file under one *MACROEXPAND-HOOK*: CLOS's definitions
+and the marked forms wait, as before, and are noted for the dispatch as
+they do, including those a MACROLET's macro makes; !TARGET-ONLY and
+!AFTER-PCL-BOOTSTRAP expand into nothing; and in a target-only file
+only DEFCLASS, DEFGENERIC and IN-PACKAGE expand at all.
+
+So PCL's source marks what host PCL doesn't run: the definitions host
+PCL has its own of, slots.lisp's CAS functions and UNBOUND-SLOT are
+!TARGET-ONLY.  *HOST-PCL-PROVIDED*'s other names weren't in the files
+host PCL loads.  std-class.lisp's WITH-TEMPORARY-INSTANCE and
+WITH-TEMPORARY-FUNINSTANCE are global macros, as the methods that use
+them wait for pass 2 outside their MACROLETs.
+
+Genesis writes the same objects as with the old loading.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: The cross-compiler's macroexpand hook makes PCL for the target
+
+What of PCL's files the target gets was decided by a filter of each
+toplevel form, by its shape: a list of operators kept, LETs around
+DEFUNs, MACROLETs expanded by hand, DEFCONSTANTs rewritten, DEFCLASS,
+DEFGENERIC, DEFMETHOD and DEFINE-METHOD-COMBINATION made compile-time
+only depending on the file, and the rest dropped.  Now
+SB-XC:*MACROEXPAND-HOOK* makes those four compile-time only wherever
+the cross-compiler expands them (DEFMETHOD's wrapper, which boot.lisp's
+own DEFMETHOD replaced, goes too), pre-warm.lisp's !HOST-ONLY,
+!AFTER-CLASSES and !LINK-CLASSOIDS expand into nothing, and the rest is
+the target's.  So the cross-compiler's toplevel form filter is gone.
+
+The only forms the filter dropped without a marker are !HOST-ONLY now:
+boot.lisp's check of the method slots' indices and the SETFs of
+LOAD-DEFCLASS and ENSURE-ACCESSOR.  boot.lisp's slot-index constants
+are read as their values (#.), as defs.lisp's early class definitions
+make them.
+
+Genesis writes the same objects; built in the same tree, the target's
+PCL functions have the same code, the one component that changed,
+GENERATE-DISCRIMINATION-NET-INTERNAL's, being 8 bytes shorter outside
+its instructions.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove the dump's walk over the code host PCL makes
+
+Before cross-compiling what PCL compiles, and before writing the
+generator lambdas of its function generators, the dump copied the code:
+PCL objects in it became closure variables, CLASS-TEST with such an
+object was expanded by host PCL, and uninterned symbols were interned
+under names of their own.  No code host PCL makes has a PCL object in
+it, so only the renaming did anything: genesis tells the variables the
+closures of SB-XC:COMPILE's code close over by their names, and
+SB-XC:GENSYM's symbols are all named alike.  Now SB-XC:GENSYM numbers
+its symbols while host PCL builds, FOP-TEMPLATE-CLOSURE takes the
+variables' names as they are, and the generator lambdas are written
+with their own uninterned symbols, which genesis keeps apart already.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: The meta-braid is class-init.lisp's again
+
+host-pcl-braid.lisp was class-init.lisp's meta-braid moved out, with a
+copy of MAKE-SLOT-TABLE.  It is back where it was, as master has it,
+under !HOST-ONLY (genesis writes the classes, so the target never
+makes them), and MAKE-SLOT-TABLE has its bootstrap case again.  Host
+PCL makes *SGF-WRAPPER* and calls !BOOTSTRAP-META-BRAID and
+!BOOTSTRAP-BUILT-IN-CLASSES, which the cross-compiler's copy of
+class-init.lisp defines.  Its own WRAPPER-CLASS, the same as
+wrapper.lisp's, goes too.
+
+Genesis writes the same objects but one: the braid's empty slot tables
+share their literal vector.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Host PCL runs class-init.lisp's meta-braid
+
+The rest of 58790ffbcb, which it needs to build (the two belong in one
+commit): host PCL makes *SGF-WRAPPER* and calls !BOOTSTRAP-META-BRAID and
+!BOOTSTRAP-BUILT-IN-CLASSES instead of loading host-pcl-braid.lisp, and
+its WRAPPER-CLASS, the same as wrapper.lisp's, goes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove DISPATCH-NAME and host PCL's PCL-SYMBOLICATE
+
+DISPATCH-NAME mapped CL's names to SB-XC's, but host PCL's own forms
+read the shadowed names as SB-XC's already, and it only ever got
+literal names.  Host PCL's PCL-SYMBOLICATE did what low.lisp's, which
+the host has, does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: SB-XC:DEFINE-CONDITION
+
+Host PCL gave the host a condition class for each of the target's at the
+start of genesis, as host code signals them (boot.lisp's
+REDEFINITION-WITH-DEFGENERIC, say).  Now, as with SB-XC:DEFCONSTANT,
+cross-compiling a DEFINE-CONDITION (which is SB-XC:DEFINE-CONDITION to
+the cross-compiler, target-error.lisp's) defines the host's condition
+at compile time, unless the host has one, so make-host-2 has it straight
+away; and cross-condition.lisp's SB-XC:DEFINE-CONDITION is the host's
+DEFINE-CONDITION but for CL's conditions, which the host has.
+slots.lisp's UNBOUND-SLOT says SB-XC:DEFINE-CONDITION, so host PCL loads
+it without !TARGET-ONLY.
+
+Genesis writes the same objects.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: PCL's definers record themselves for host PCL as they are cross-compiled
+
+As with SB-XC:DEFINE-CONDITION, the definitions carry what cross-compiling
+them does: cross-compiled (:SB-XC in SB-XC:*FEATURES*), DEFCLASS,
+DEFGENERIC, DEFMETHOD and DEFINE-METHOD-COMBINATION (pre-warm.lisp's
+!DEFINITION) have only their compile-time effects and record their form
+for host PCL, and pre-warm.lisp's markers record theirs and expand as
+the target has them.  The cross-compiler's macroexpand hook is gone;
+boot.lisp's redefining DEFMETHOD and DEFGENERIC partway through no
+longer matters, every definition being one that records.
+
+At genesis, pass 2 and the host's dispatch take their forms from the
+record, in build order: PCL proper's files', and the target-only files'
+classes and generic functions.  So genesis loads no target-only file,
+and pass 1 only loads PCL proper's files for their functions, macros
+and variables, what was recorded expanding into nothing.  The dispatch
+reads a definition by the kind the definer recorded.
+
+Genesis writes the same objects but for 17 conses fewer (forms the
+cross-compiler's macros expanded share some list structure).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: make-host-1 loads PCL proper; genesis loads no PCL file
+
+Genesis loaded PCL proper's files (pass 1) for their functions, macros
+and variables, under a hook that made what the cross-compiler records
+of them nothing.  Now they are :HOST-DEFINITIONS, which make-host-1
+loads as it loads boot.lisp's, and :PCL-PROPER, which tells host PCL
+whose recorded definitions it runs (no longer :NOT-HOST).  While the
+host loads a file of PCL proper, its definitions are nothing, as
+DEF!TYPE's are until their machinery works: pre-warm.lisp's markers
+and !DEFINITION, and the host's SB-XC:DEFMETHOD and SB-XC:DEFGENERIC
+(cross-early.lisp), check *LOADING-PCL-PROPER*.  HOST-PCL-LOAD, the
+genesis hook and its list are gone.
+
+What the host compiling PCL proper needs earlier than genesis:
+- !LINK-CLASSOIDS is !HOST-ONLY, which in PCL proper host PCL runs
+  where it runs !CAPTURING's (the real LOAD-DEFCLASS and
+  ENSURE-ACCESSOR, before pass 2)
+- REAL-ENSURE-ACCESSOR and *THE-CLASS-STANDARD-GENERIC-FUNCTION*,
+  which load classes (LOAD-TIME-VALUE, FIND-CLASS), are !CAPTURING
+- slots.lisp's INLINE proclamation of (CAS ...) functions is
+  !TARGET-ONLY, the host can't proclaim them
+- MAKE-UNPRINTABLE-OBJECT is cross-pcl.lisp's, slots.lisp's
+  LOAD-TIME-VALUE making one as the host loads it
+- the macros of CLOS's names that the cross-compiler's copy of PCL
+  defines (WITH-SLOTS ...) are the host's from make-host-1 on
+- (SETF SLOT-VALUE) is a function of host PCL's, which the
+  compiled code calls
+
+Genesis writes the same objects but for 3 conses fewer, and SB-XC:GENSYM's
+numbers, host PCL making fewer symbols.  make-genesis-2 works too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove the stand-ins' snapshot and removal, and four !TARGET-ONLYs
+
+Host PCL removed the cross-compiler's stand-ins for CLOS's names at
+genesis, where PCL's files had not replaced them.  PCL proper replaces
+the stand-ins of its functions as make-host-1 loads it, and those left
+are of generic functions, whose names pass 2 gives the host's dispatch
+and then the generic functions, and DEFMETHOD's and DEFGENERIC's, which
+genesis gives the real macros.  So the snapshot and the removal go.
+
+As make-host-1 loads PCL proper before genesis loads host PCL's own
+definitions, which replace them, methods.lisp's weak-hashset functions
+and DEFER-FTYPE-COMPUTATION need no !TARGET-ONLY.  (std-class.lisp's
+CLASS-HAS-A-FORWARD-REFERENCED-SUPERCLASS-P keeps its: the
+cross-compiler's SUBTYPEP calls it, its stub, in make-host-2.)  The
+functions that macro bodies mention that make-host-1 defines now
+need no FTYPE.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove host-pcl-shims.lisp
+
+The target functions that PCL's code calls and the host lacks move to
+cross-pcl.lisp, next to the rest of what the host needs to run PCL; the
+operators host PCL itself needs, and its copy of
+CLASS-HAS-A-FORWARD-REFERENCED-SUPERCLASS-P, move to host-pcl.lisp.
+The few places where the target's code can't run on the host say so
+where they are, with #+sb-xc-host, instead of being replaced wholesale.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Give the cross-compiler generic function info as the target's
+
+The cross-compiler's globaldb records generic functions as the target's
+does: DEFGENERIC and ADD-METHOD store :GENERIC-FUNCTION once PCL is
+ready, and GLOBAL-FTYPE computes the type from the generic function.
+While host PCL builds, it writes the info as the target's PCL would, and
+genesis writes the target's from it, instead of from a list the dump
+collects.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Say why the host skips the initarg checks
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Add FOP-CLOSURE
+
+A closure that host PCL made of a TEMPLATE-LAMBDA can now be dumped into
+a fasl: the dumper writes the template's name, the closure's name and
+the values of the template's variables, and genesis makes the target's
+closure of the template's function (FOP-TEMPLATE-CLOSURE).  Genesis's
+writer of host PCL's closures and the fop share how the closure is laid
+out.  Nothing dumps one yet; it is for writing host PCL's objects into
+a fasl in make-host-2 instead of into the core in genesis.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Load host PCL's substrate with the cross-compiler
+
+host-pcl.lisp and host-pcl-dispatch.lisp are loaded at the end of
+LOAD-OR-CLOAD-XCOMPILER instead of by genesis, so every image that has
+the cross-compiler has them: the first step to building host PCL along
+with the cross-compiler.  What host PCL replaces of the cross-compiler's
+(FIND-CLASS, MAKE-LAYOUT, the plists of methods, ...) it now installs
+when it builds, which make-host-2's compiling comes before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Build host PCL's substrate as build-order stems
+
+host-pcl.lisp and host-pcl-dispatch.lisp are :NOT-TARGET files after PCL
+proper in build-order.lisp-expr, which make-host-1 compiles and loads
+like any other, instead of extra loads at the end of
+LOAD-OR-CLOAD-XCOMPILER.  They declare what they name of genesis's and
+of host PCL's that is defined later.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Salt the cold core's symbol hashes by name and package
+
+Genesis salts the hash of each symbol it makes from the hash of its name
+and its package's name instead of its address, so the cross-compiler
+computes the target's SYMBOL-HASH of any symbol (TARGET-SYMBOL-HASH):
+host PCL builds its slot tables and caches with it, and no longer needs
+genesis to look the hashes up in the core (COLD-SYMBOL-HASH).  That is
+what lets host PCL build those tables before genesis.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make the cross-compiler's SYMBOL-HASH the target's
+
+The cross-compiler computes SYMBOL-HASH as genesis writes it, of the
+symbol's name and package (SYMHASH-BITS), instead of the hash of the
+name: host PCL's tables have the target's hashes wherever they are made,
+so the hook that switched host PCL to them in genesis is gone, and with
+it TARGET-SYMBOL-HASH.  SYMBOL-NAME-HASH is the name's hash, as before,
+which calc-symbol-name-hash's case of NIL folds.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Boot host PCL's meta-braid where master boots it
+
+class-init.lisp ends in master's (!BOOTSTRAP-META-BRAID) and
+(!BOOTSTRAP-BUILT-IN-CLASSES) again, on the host, and has master's
+*SGF-WRAPPER*: make-host-1 boots the meta-braid as it loads class-init,
+and host PCL's build in genesis starts from it.  host-pcl.lisp and
+host-pcl-dispatch.lisp come before class-init in build-order.lisp-expr,
+and set up what the boot needs as they load: the classoids of the early
+classes, the built-in classes' prototypes as recipes, FIND-CLASS and the
+layouts of PCL's classes.  Until host PCL builds the rest, FIND-CLASS
+answers as the cross-compiler's for what host PCL has not made, which
+make-host-2 compiles with.  The cross-compiler knows the class variables
+are global, which the meta-braid sets.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Record PCL proper's definitions as make-host-1 loads them
+
+The definitions of PCL proper's files and the toplevel forms that wait
+for them (pre-warm.lisp's markers, and cross-early.lisp's
+SB-XC:DEFMETHOD and SB-XC:DEFGENERIC that the host's PCL proper uses)
+are recorded as the host loads the files, *LOADING-PCL-PROPER* being the
+file's stem, instead of as make-host-2 cross-compiles them: what host PCL
+evaluates of PCL proper is what the host read, not the cross-compiler.
+The readings differ only in the structures of backquote and literal
+vectors, and host PCL's lists of backquoted methods share their constant
+tails as the host's backquote makes them (214 conses fewer).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Name host PCL's compiles as it makes them, compile them in genesis
+
+What host PCL compiles is named when it compiles it (the names its
+templates refer to: HOST-PCL-COLD-COMPILE) and queued, and genesis
+cross-compiles the queue into the cold core after host PCL's build,
+instead of as it builds: host PCL builds without genesis's compiler.
+The cross-compiles no longer take numbered gensyms from host PCL's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Walk host PCL's methods as the cross-compiler does
+
+The DEFMETHODs host PCL evaluates, PCL proper's toplevel forms, are
+walked in the cross-compiler's null lexical environment instead of the
+host's (HOST-EXPAND-DEFMETHOD), so the walker sees their specializers'
+%CLASS declarations and their plists are the cross-compiled functions'
+(:SLOT-NAME-LISTS): all 246 come out the same.  So host PCL no longer
+takes them from genesis's records of the cross-compiled methods, which
+go, with the replacement of MAKE-METHOD-INITARGS-FORM-INTERNAL1: making
+PCL proper's methods needs nothing of genesis's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Build host PCL's classes of PCL proper in make-host-1
+
+Host PCL makes PCL proper's classes, generic functions and methods as
+make-host-1 is built, of what loading PCL proper's files recorded
+(src/cold/host-pcl-build.lisp, after defcombin.lisp in the build
+order), and stays built: make-host-2 compiles with PCL ready, its
+generic functions and operators host PCL's.  Genesis builds the rest:
+the target-only files' classes and generic functions, which make-host-2
+records, the structure classes, the caches and discriminating functions.
+The dispatch layer and PCL's generic functions are made in two parts.
+
+PCL proper's methods are walked as host code, and genesis gives them
+the cross-compiled methods' plists and pv tables
+(FIX-HOST-PCL-METHOD-PLISTS): the cross-compiler's walk of their bodies
+needs the target's macros, which it has only once make-host-2 compiles
+them.  A class host PCL has is nothing more to cross-compile.  What
+the build needs of make-host-2 before it: the classoids of
+%METHOD-FUNCTION and CTOR, target-error.lisp's redefinition warnings
+(cross-condition.lisp), a policy, the host's INTERNED-SYMBOL-P, POSQ
+and strict SYMBOL-PACKAGE (moved from host-pcl-defs.lisp).  genesis's
+method on DESCRIPTOR is the host's CLOS's.
+
+The dump has 64 slot-infos (and their 256 functions) and 1961 conses
+fewer, and one instance and one vector more.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make the target-only files' classes as make-host-2 compiles them
+
+A target-only file's DEFCLASSes and DEFGENERICs are host PCL's as the
+cross-compiler compiles them, a compile-time effect (HOST-PCL-DEFINE),
+instead of recorded for genesis to run: host PCL is ready all along
+make-host-2.  So make-host-2 records nothing (!XC-RECORD), and genesis
+replays nothing: it builds the structure classes, the methods of what it
+has, the caches and discriminating functions.  host PCL evaluates them as
+itself, not as the cross-compiler (:SB-XC), and in a compilation unit of
+its own.  The dispatch layer is made a definition at a time; the dump has
+309 conses fewer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make structure and condition classes as their files are compiled
+
+Host PCL makes the classes of the structures and conditions the
+cross-compiler knows as make-host-1 builds it, and before each file
+make-host-2 compiles, those of the files before it (MAKE-STRUCTURE-
+CLASSES-SO-FAR), as the target makes them as it loads their definitions:
+genesis makes those of the last.  A classoid whose class can't be made is
+tried once.  (Three classes are made again, of structures make-host-2
+redefines; the dump has 74 objects fewer.)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Define PCL proper's methods and generic functions with DEF!METHOD and DEF!GENERIC
+
+As DEF!STRUCT does for structures: on the host they are recorded for host
+PCL, which makes them, and in the target they are DEFMETHOD and
+DEFGENERIC.  SB-XC:DEFMETHOD and SB-XC:DEFGENERIC are host code's only,
+and no longer consult *LOADING-PCL-PROPER*.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove the :PCL-PROPER build flag
+
+What make-host-1 loads before it builds host PCL is PCL proper, so
+pre-warm.lisp's markers and DEFINE-METHOD-COMBINATION record their forms
+until host PCL is ready, rather than while the loader binds the file's
+stem.  The DEFCLASSes before that are defs.lisp's early class
+definitions, which go as before, and the !HOST-ONLY forms of class-init
+and boot, which run where they are, are #+SB-XC-HOST.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove the !TARGET-ONLY and !HOST-ONLY markers
+
+!TARGET-ONLY is #-SB-XC-HOST: make-host-1 loads PCL's files with the
+host's features and the cross-compiler reads them with the target's.
+PCL proper's !HOST-ONLY forms that set LOAD-DEFCLASS and ENSURE-ACCESSOR
+to their real definitions, and the !CAPTURING forms of fixup.lisp and
+*THE-CLASS-STANDARD-GENERIC-FUNCTION*, run where they are, as make-host-1
+loads them: class-init booted the meta-braid already.  braid.lisp's link
+of classoids to their classes calls PCL's accessors, so it is
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Fold host-pcl-defs.lisp into the cross-compiler's files
+
+make-host-2 and make-genesis-2 load nothing of host PCL's besides the
+cross-compiler.  The hook that TARGET-COMPILE-STEM calls and
+!XC-DEFINITION are host-pcl-dispatch.lisp's, which make-host-1 loads;
+MAKE-METHOD-INITARGS-FORM-INTERNAL1 notes a cross-compiled method's info
+itself (#+SB-XC-HOST), rather than being wrapped; !XC-RECORD, which only
+returned its expansion, is gone; and which files' methods host PCL makes
+from their source is their :HOST-DEFINITIONS flag, not a list of stems.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Build host PCL in fixup.lisp, as the target fixed its early generic functions
+
+host-pcl-build.lisp is gone: fixup.lisp builds host PCL from PCL proper's
+queued definitions, where master's called !FIX-EARLY-GENERIC-FUNCTIONS,
+and what PCL proper defines after that runs as it loads (HOST-PCL-DEFINE).
+defcombin.lisp loads before fixup.lisp, since the build needs every
+method of PCL's protocol; the toplevel forms of both that waited for host
+PCL (!AFTER-CLASSES) are fixup.lisp's after the build, #+SB-XC-HOST.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove the !AFTER-CLASSES and !PRECOMPUTE markers
+
+combin.lisp's effective method gensyms are interned symbols, made where
+they are, as on master.  !PROCLAIM-INCOMPATIBLE-SUPERCLASSES of
+methods.lisp runs in fixup.lisp after the build, as the other forms that
+waited for host PCL's classes do.  dlisp3.lisp's dfun constructors are
+code, which host PCL makes as it makes PCL's generic functions: it is
+!CAPTURING, the one marker left.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove the !DEFINITION marker
+
+DEFCLASS, DEFGENERIC, DEFMETHOD and DEFINE-METHOD-COMBINATION expand as
+on master.  The cross-compiler's macroexpand hook gives what they expand
+into to !XC-DEFINITION (or nothing, for a class host PCL has), whichever
+of their definitions it has, as their files define them again while it
+compiles them; and SB-XC:DEFINE-METHOD-COMBINATION queues PCL proper's
+on the host, as DEF!METHOD does, with defcombin.lisp's definition of it
+the cross-compiler's (SB-XC:DEFMACRO, as boot.lisp's DEFMETHOD is).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Fix the undefined functions of a serial build
+
+A parallel make-host-2 skips its check of undefined functions, which a
+serial one stops at.  *SGF-WRAPPER* is the meta-braid's boot's only,
+in macros.lisp as ACCESSOR-SLOT-VALUE is, joins it in the allowlist; and
+so do the EARLY-SLOT-DEFINITION- accessors, which only MAKE-SLOT-TABLE's
+BOOTSTRAP case calls, on the host.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Cross-compile host PCL's code as its build ends, not in genesis
+
+COLD-COMPILE writes each function that host PCL compiled to its own fasl
+in output/cold-compile/, right after host PCL's build, with the
+cross-compiler as make-host-2 left it; genesis only loads them, as its
+cold load ends.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Finish host PCL before genesis, from method info next to each fasl
+
+Host PCL's last stage needed what genesis read of the cross-compiled
+methods (FOP-MSET's info), so it ran in genesis.  The cross-compiler now
+writes what each file's DEFMETHODs noted next to its fasl ("-methods"),
+whichever process compiled the file (a parallel build's children), and
+host PCL reads those in the order of the build: genesis-2.lisp runs the
+build before GENESIS rather than in its cold load hook.  FOP-MSET is
+master's again, and genesis keeps no method records.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Write host PCL's objects into a fasl that genesis loads
+
+As host PCL's build ends, HOST-PCL-WRITE-FASL walks what it built and
+writes output/host-pcl.fasl: each object an operation of genesis's
+(FOP-HOST-PCL), allocated where it is first met and filled in after, so
+the graph's cycles are table references.  Genesis carries the operations
+out as its cold load ends, finding what it made already (layouts,
+classoids, method functions, global functions) by name.  The writer needs
+nothing of genesis's, and genesis nothing of host PCL's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Run the second genesis in its own process again, as master does
+
+make-host-2.lisp ends by finishing host PCL's build, cross-compiling what
+it compiled and writing what it built (output/host-pcl.fasl); make-host-2.sh
+runs make-genesis-2.sh, which is master's but for loading the host PCL
+dump's half of genesis, and src/cold/genesis-2.lisp is gone.  A fresh
+genesis lacks the cross-compiler's knowledge of the target files, so the
+fasl carries the cross-compiler's classoids whole, and the ctypes they
+hold by their specifiers; host PCL's classes' names are declared as types
+before the cold load (output/host-pcl-classoids.lisp-expr), and a classoid
+the cold load made of one is the one filled in.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make the lists of a cross-compiler classoid's slots only if genesis writes it
+
+A classoid of the cross-compiler's that genesis has made already is not
+written again, but its slots' values were: the lists among them now go
+as their elements (HP-CLASSOID-VALUES), of which genesis makes the lists
+for a classoid it writes.  The 2058 conses the core had of them are gone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Don't build host PCL in genesis's process
+
+Genesis loads the cross-compiler only to have it, and writes what
+make-host-2's host PCL built: fixup.lisp builds host PCL, and makes what
+it makes of it, unless SB-COLD::*BUILD-HOST-PCL* is false, as
+make-genesis-2.lisp sets it.  Otherwise genesis's cold load made core
+classoids of its own host PCL's, with all they lead to.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Declare a target-only file's classes in its own fasl
+
+Genesis learns a target-only class as a type where its file's fasl
+defines it (:DECLARE-CLASSOID, which host PCL dumps as it makes the
+class), as the cross-compiler did, rather than all of them before its
+cold load from output/host-pcl-classoids.lisp-expr, which is gone.
+(PCL proper's it knows: class-init boots their classes as the
+cross-compiler is loaded.)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make host PCL's writer the cross-compiler's, and its operations genesis's
+
+src/cold/host-pcl-dump.lisp is a file of the cross-compiler's (:NOT-TARGET),
+rather than one make-host-2.lisp and make-genesis-2.lisp load, and what
+genesis does of its operations is genesis.lisp's, by its fops.  Genesis
+loads the code host PCL compiled as its cold load ends without a hook,
+and make-genesis-2.lisp is master's but for *BUILD-HOST-PCL*.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Write what host PCL built into a last target file's fasl
+
+src/pcl/host-pcl-objects.lisp, which make-host-2 compiles once every
+target file is (HOST-PCL-COMPILE-OBJECTS in compile-cold-sbcl.lisp, where
+output/defstructs.lisp-expr is written), has the functions host PCL
+compiled as its code, and its objects, which host PCL writes into its
+fasl as it is compiled; genesis loads it once it has loaded the object
+files.  output/host-pcl.fasl, COLD-COMPILE's fasls of output/cold-compile/
+and make-host-2.lisp's end are gone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Write host PCL's objects by the cross-compiler's dumper itself
+
+DUMP-NON-IMMEDIATE-OBJECT hands an object to SB-C::*XC-DUMP-OBJECT*, a
+function, while there is one, and keeps each list's identity then: host
+PCL's (HP-DUMP-OBJECT) makes its instances, funcallable instances,
+layouts, classoids and structures by FOP-HOST-PCL operations, and the
+dumper writes the rest as it writes any (conses, vectors, constants, the
+closures of templates, types), so genesis no longer has operations of its
+own for them.  The dumper writes the cross-compiler's unbound marker as
+the target's, and CALL-WITH-CIRCULARITIES is DUMP-OBJECT's scope of
+circularities.  A name genesis looks something up by as it loads it is a
+copy, so that it is not patched in later.  Pass 2's report of an error
+lets the error go on rather than calling the host's SB-DEBUG and SB-EXT.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Dump host PCL's structures by DUMP-STRUCTURE, with the target's raw words
+
+The cross-compiler's %RAW-INSTANCE-REF/WORD gave a fixnum slot's value
+rather than the target's word of it, so DUMP-STRUCTURE wrote the untagged
+slots of a structure whose layout's bitmap has them (CODEGEN-PARMS's
+fixnums) wrong.  With that fixed, host PCL's target structures are the
+dumper's: copies, where slots that hold the host's state are reset, and
+the pv tables genesis interns are a list of them; genesis's :STRUCT
+operations are gone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Install host PCL's global functions by FOP-FSET
+
+COLD-FSET sets an fdefn to a closure or a funcallable instance too (by the
+closure trampoline), so host PCL's writer dumps FOP-FSET for each of its
+global functions rather than an operation of its own; genesis's check
+that a function is not defined twice replaces the writer's of PCL's
+DEFUNs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make host PCL's objects a constant the dumper writes
+
+A DEFERRED-DUMP is a constant of the cross-compiler's that the dumper
+writes by calling its function, and that compile-file takes as dumpable
+as it is: src/pcl/host-pcl-objects.lisp has one, whose function writes
+host PCL's objects, in the scope of the dumper's circularities that
+DUMP-OBJECT makes for it.  The EVAL-WHEN that wrote them into the fasl
+being compiled, and CALL-WITH-CIRCULARITIES, are gone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Dump host PCL's closures of templates by its writer, and its GF locks as mutexes
+
+Only host PCL's writer dumps closures of TEMPLATE-LAMBDAs, so it writes
+their FOP-CLOSUREs itself, and dump.lisp's DUMP-TEMPLATE-CLOSURE and
+*TEMPLATE-CLOSURE-OF* are gone; a generic function's new lock is a mutex
+as the cross-compiler's MAKE-MUTEX makes it, rather than a structure of
+the writer's own.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Keep a method fast function's name as the cross-compiler gave it
+
+On the host, SET-FUN-NAME leaves a fast function the name its NAMED-LAMBDA
+gave it, which is FOP-MSET's key, rather than INITIALIZE-METHOD-FUNCTION's
+of its specializers' objects, so host PCL's writer no longer maps EQL
+specializers' objects back to their forms.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Don't make structure classes before each file is cross-compiled
+
+Host PCL makes a structure's or condition's class when it is first asked
+for (HOST-FIND-CLASS), as the target does, and the rest as its build
+ends; the sweep before each target file, in make-host-2 and each of its
+children, is gone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Write host PCL's classoids and the cross-compiler's alike
+
+One operation, :CLASSOID, makes a classoid of PCL's or of the
+cross-compiler's, but for one genesis made already, which a classoid of
+the cross-compiler's is as it is; genesis has made almost none of those
+when host PCL's objects are written (653 of the cross-compiler's
+classoids it has not), so their slots' lists are written as they are,
+rather than as :%LIST arguments that genesis made only for the ones it
+wrote.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Dump a graph of structures as shells and fills
+
+While there is an SB-C::*XC-DUMP-OBJECT*, DUMP-STRUCTURE writes a
+structure's shell, in the fasl's table at once, and queues FOP-STRUCTSETs
+of its tagged slots (*XC-DUMP-FILLS*), so a graph's cycles are references
+in the table and the dumper's recursion is a slot deep.  Host PCL's
+standard instances are such structures (%INSTANCE-LENGTH of one is its
+layout and slot vector), so genesis's :INSTANCE operations are gone, and
+host PCL's writer queues its own fills there too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Number gensyms and hook PCL in without wrappers or markers
+
+SB-XC:GENSYM numbers its names whenever it isn't cross-compiling or host
+PCL is running PCL's definitions, so CALL-WITH-HOST-GENSYMS and its four
+wrappers go.  *HOST-PCL-EVALUATING* moves to cross-misc.lisp for it.
+
+The three !AFTER-PCL-BOOTSTRAP forms become !HOOK-PCL-INTO-SYSTEM in
+fixup.lisp, which !FINISH-GENESIS-BRAID calls, so the macro, *!TARGET-FORMS*
+and !TARGET-FORM go.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Share genesis's host PCL helpers and drop unused reporting
+
+Genesis takes host PCL's canonical names from SB-PCL::HOST-PCL-CANONICAL
+rather than a copy, its two host PCL fops share their body, its
+funcallable instances share their allocation, and a layout's slot table
+and slot mapper are written by one operation.  Host PCL's structure
+classes are made with errors as errors: none failed, so the failure
+table and its report go.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Fill host PCL's classoids by FOP-STRUCTSET
+
+The writer fills a classoid as the dumper fills a structure's shell
+(SB-C::DUMP-STRUCTURE-FILLS, now shared with DUMP-STRUCTURE-SHELL), with
+its subclasses left to :SUBCLASSOIDS, its layout only if PCL's and a
+built-in classoid's predicate for cold init.  So the list of slot values
+passed through :CLASSOID-FILL, HP-STRUCT-VALUES and genesis's
+HOST-PCL-WRITE-STRUCT go; genesis gives a classoid it allocates NIL
+slots, as FOP-STRUCT would.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+wip: remove uninterned symbol cruft
+
+WIP pcl: Remove genesis's unused PCL state and merge the pass-2 drivers
+
+FOP-FSET and FOP-FUNCALL-FOR-EFFECT are master's again: the names of
+PCL's DEFUNs that genesis noted were never read, and nothing loads code
+for its functions only any more.  SYMHASH-BITS loses the descriptor it
+ignores, and the writer an unused function.  PCL proper's definitions and
+a target-only file's are run by one PASS-2-DEFINITIONS, with one
+trampoline maker, and slots' initfunctions are collected in one place.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make every method of what the cross-compiler noted, as its file is compiled
+
+Host PCL no longer makes PCL proper's methods from their source in pass 2
+and then patches their plists and functions: every method, PCL proper's
+included, is made of the record the cross-compiler notes as it compiles
+the DEFMETHOD, right after its file is compiled, in the process that
+builds host PCL.  (A parallel build compiles each file for its effect in
+the parent too.)  So the method objects exist from their file on, as on
+the target, and the -methods files next to the fasls, their reader,
+HOST-LOAD-DEFMETHOD, FIX-HOST-PCL-METHOD-PLISTS, SET-FUN-NAME's special
+case and the writer's method keys go.  PCL proper's DEFMETHOD source is
+the dispatch layer's only.
+
+A method of a generic function that a later file defines (MAKE-LOAD-FORM's
+in env.lisp) waits for it.  A DEFGENERIC's :METHOD options are its initial
+methods as the records make them.  A generic function without a
+DEFGENERIC has its first method's lambda list from the start, for the
+calls cross-compiled before the method is made.  The record has the
+lambda list DEFMETHOD gives LOAD-DEFMETHOD, not the method function's
+(with &ALLOW-OTHER-KEYS), which lost initarg checks.  The
+SLOT-VALUE-USING-CLASS consistency check is master's again, on the target.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Report the warnings of making a file's methods as pass 2's
+
+Making a file's methods after it is compiled replaces those host PCL made
+of a DEFGENERIC's :METHOD options, which signals
+REDEFINITION-WITH-DEFMETHOD: 47 style warnings that stopped make-host-2's
+final check (unseen, as make.sh went on past its debugger).  They are
+reported and muffled as pass 2's, as MAKE-EARLY-METHODS's were.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Find methods' functions by their names, without FOP-MSET
+
+FOP-MSET was the cold loader's hook for master's initial method builder,
+which this branch removed; it was left telling genesis each method
+function's key.  Genesis now takes that from the function itself: the
+name of an entry that loads, (FAST-METHOD name qualifier* specializers)
+in its code's debug info, is the key host PCL's methods refer to it by.
+So the dumper's FOP-MSET, the target loader's no-op one and genesis's go.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Define any file's classes and generic functions in host PCL
+
+Host PCL defined a cross-compiled file's DEFCLASSes and DEFGENERICs as it
+compiled them only in the files flagged :PCL-TARGET-ONLY.  Elsewhere such
+a definition had its compile-time effects and was dropped for the target.
+Now every file's are host PCL's but PCL proper's (:HOST-DEFINITIONS),
+which host PCL has already, as the target defines them as it loads the
+file, and as host PCL makes every file's methods: CLOS can be used in any
+target file.  The flag, its list of stems and *TARGET-ONLY-CLASS-NAMES*
+go.  The core is the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Tell genesis methods' functions as templates', by FOP-PCL-FUNCTION
+
+The functions that host PCL's objects name, a method's (FAST-METHOD ...)
+and a TEMPLATE-LAMBDA's (TEMPLATE ...), are told genesis by one fop,
+FOP-PCL-FUNCTION (FOP-TEMPLATE-CLOSURE's, with the variables in a
+closure's slots), and genesis keeps them in one table, by name.  So
+genesis no longer reads method functions' names out of their code's debug
+info, and its table of method functions goes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Keep host PCL's method records simple, and make no method of source
+
+Now that host PCL makes a file's methods as it ends, in its own process:
+- a record is (fun-name lambda-list source-location initargs); host PCL
+  tags a file's records early itself (before boot.lisp), so
+  *HOST-PCL-MAKING-METHODS* and NOTE-METHOD-INFO's MAKE-P go from PCL's
+  sources and the dumper; the source location is the object itself, and
+  the records' names need no canonicalizing;
+- host PCL runs a DEFGENERIC without its :METHOD options: they are made of
+  the records as any method, and are its initial methods by the options'
+  qualifiers and specializers, which the dispatch layer has.  So host PCL
+  makes no method of source.
+The writer's filter of initial methods and its fresh GF locks, which the
+probe found unneeded, go, and *HOST-DISPATCH-ROUTING* is
+*HOST-PCL-READY*.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Fix two comments that name what has gone
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make the top level CLOS definitions host PCL's, in every build mode
+
+Host PCL takes a file's DEFCLASSes, DEFGENERICs and DEFMETHODs as the
+cross-compiler processes them as top level forms (SB-KERNEL:*TOP-LEVEL-FORM-P*,
+as DEFSTRUCT tells them apart), which a parallel build's parent does too
+as it compiles each file for its effect.  The parent made no methods: a
+DEFMETHOD noted its method only as its :LOAD-TOPLEVEL part was expanded,
+which the expansion compiled into a function (HOST-PCL-COMPILE-TIME-ONLY)
+put off until IR1 conversion; the hook now expands that part at top level
+for the note, and a DEFGENERIC's :METHOD options as DEFMETHODs.  A method
+is noted only at top level, the code of the definitions already made
+(inside that function) being only compiled.
+
+A CLOS definition that is not a top level form is an error: host PCL
+could not make it in every build mode, and cold init would only get to it
+after CLOS is to work.  The methods inside FLETs, documentation.lisp's six
+and target-hash-table.lisp's PRINT-OBJECT and MAKE-LOAD-FORM (a parallel
+build's missing eight), are top level forms, their local functions DEFUNs.
+
+A serial and a parallel build make the same 579 methods and objects.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make host-pcl-objects.lisp the last cold file of the build
+
+host-pcl-objects.lisp is the last entry of the cold build order: host
+PCL's build ends as the cross-compiler compiles it (an EVAL-WHEN of its
+own, not as a parallel build's parent compiles it for its effect), and
+genesis loads it as it loads any file.  A parallel build's child for it
+has every file's methods, which the parent makes as it compiles each for
+its effect.  So HOST-PCL-COMPILE-OBJECTS, its two calls in
+compile-cold-sbcl.lisp (which is master's again) and genesis's load of it
+on its own go.  A serial and a parallel build write the same 9801
+objects.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make each method as its DEFMETHOD is expanded, of one expansion
+
+Host PCL makes a top level DEFMETHOD's method as the hook expands it, as
+the target has it once it has loaded the form, not once the file is
+compiled: the hook expands its %DEFMETHOD-EXPANDER once, for the method's
+record and for the code the expansion compiles into (its :EXECUTE part,
+inside HOST-PCL-COMPILE-TIME-ONLY's function), so they come of one code
+walk.  A DEFGENERIC's :METHOD options are made after its generic function,
+and the methods waiting for a generic function once a DEFGENERIC makes
+it.  So the end of each file's compile (HOST-PCL-AFTER-TARGET-COMPILE, its
+call in shared.lisp) and the dumper's record channel go: the records are
+host PCL's (NOTE-METHOD-INFO).
+
+Host PCL makes methods as host PCL, not the cross-compiler, as it makes
+classes and generic functions (CALL-AS-HOST-PCL, now shared): within the
+cross-compiler's mode its gensyms were not numbered, so a discriminating
+function's code made as a method was added had variables of one name, of
+which genesis made broken closures (ADD-READER-METHOD's dispatch net).
+
+A serial and a parallel build write the same 9801 objects.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Run host PCL one way, and make a DEFGENERIC's initial methods so
+
+Host PCL always runs through CALL-AS-HOST-PCL (host-pcl.lisp, which
+CALL-WITH-HOST-PCL-CLOS-MACROS becomes): PCL proper's build as the
+cross-compiler loads, the build's end in host-pcl-objects.lisp, the
+definitions and methods of the files as they are compiled, each with the
+host's warnings muffled and without :SB-XC.  MAKE-STRUCTURE-CLASSES-SO-FAR
+and the handlers around the build's end go.  As host PCL never runs
+within the cross-compiler's mode, SB-XC:GENSYM numbers its names whenever
+it is not cross-compiling, its test of *HOST-PCL-EVALUATING* goes, and
+the variable is pre-warm.lisp's again.
+
+A DEFGENERIC's :METHOD options' methods are its initial methods as
+MAKE-OPTION-METHODS makes them, rather than by matching their qualifiers
+and specializers that the dispatch layer kept (*INITIAL-METHOD-SPECS*).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Cross-compile only a class's compile-time effects
+
+A DEFCLASS that host PCL makes has nothing more to cross-compile than its
+compile-time effects, as one that host PCL has already: host PCL makes
+the class and its accessors' methods, and the rest of the expansion was
+compiled into a function that is never called.  HP-METHOD-FUNCTION-KEY,
+one lookup, is where it is used.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: A method makes its generic function, as DEFMETHOD does
+
+A method whose generic function is not defined yet now makes it, as on
+any Lisp, instead of waiting for its DEFGENERIC (*METHODS-WAITING*).
+That needed what the waiting hid:
+
+- The Gray streams protocol's generic functions, of class
+  STREAM-FUNCTION, are defined before stream.lisp's methods of them:
+  gray-streams-class.lisp now precedes stream.lisp and has their
+  DEFGENERICs, where master's !DEF-STREAM-GENERIC made them again
+  after the methods.
+- Host code's calls of PRINT-OBJECT (compiler-error.lisp) and of the
+  rest of cross-misc.lisp's stand-ins reach the host's function once
+  the name is PCL's (DISPATCH-ROUTE).
+- On the host, PRINT-OBJECT's discriminating function does not cache
+  the exhaustion conditions' effective methods: the build is still
+  making the methods, as master's delayed DEFMETHODs were.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Drop make-host-1's tolerance of PCL proper's failed compiles
+
+No compile of PCL proper's files fails on the host (their warnings are
+muffled), so COMPILE-STEM is master's again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Skip a DEFGENERIC host PCL already has, by its dispatch table
+
+make-host-2 skips a DEFGENERIC whose generic function host PCL already
+has from a definition it ran: its dispatch table has the name, as
+PCL proper's from make-host-1.  That replaces the :HOST-DEFINITIONS
+flag's *HOST-PCL-DEFINING*, as a class host PCL has is skipped
+already.  Defining those DEFGENERICs again would give the one of
+(:METHOD-COMBINATION OR) a second OR method combination: PCL caches
+OR by its options as given.
+
+The 178 DEFGENERICs skipped are PCL proper's; the core is the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Build host PCL whenever the cross-compiler loads
+
+make-genesis-2.lisp loads the cross-compiler as make-host-2 does, so
+its host PCL is built as well, instead of *BUILD-HOST-PCL* turning it
+off.  Genesis-2 takes 3 s instead of 2 and writes the same core;
+make-genesis-2.lisp is master's again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Pass 2 takes the definitions from the record
+
+Host PCL's pass 2 reads SB-COLD::*HOST-PCL-RECORD* itself, and
+HOST-PCL-DEFINE adds make-host-2's definitions to it, instead of
+TAKE-PASS-2-FORMS moving the record into *PASS-2-FORMS* and
+*PASS-2-CAPTURING-FORMS*.  The core is the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make long subclassoid alists hash tables in cold init
+
+Genesis writes host PCL's subclassoids as alists, so STANDARD-OBJECT's
+and SLOT-OBJECT's had over 60 entries where ADD-SUBCLASSOID keeps 8 at
+most before making a hash table.  run-tests.sh's globaldb summary
+needs STANDARD-OBJECT's to be a table, so every pure test file failed
+under it (parallel-exec.sh does not summarize).  !FINISH-GENESIS-BRAID
+now remakes the long ones by ADD-SUBCLASSOID.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Ask host PCL's state instead of keeping bookkeeping specials
+
+- A host dispatch generic function is made when its symbol is not
+  fbound (no *DISPATCH-GFS-MADE*).
+- A PCL generic function is made when its name's function is one (no
+  *PCL-GFS-MADE*): PCL-GENERIC-FUNCTION-NAMED-P, which MAKE-NOTED-METHOD
+  and pass 2's trampolines asked already.
+- The methods made are the method function table's entries (no
+  *METHODS-MADE*).
+- The report no longer counts structure classes made or host compiles
+  (no *STRUCTURE-CLASSES-MADE*, *HOST-PCL-COMPILE-COUNT*).
+
+The core is the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Pass the dispatch forms to BUILD-DISPATCH
+
+BUILD-DISPATCH takes the host forms it runs: pass 2 translates its
+records' definitions, and HOST-PCL-BUILD-PROPER-1 the early class
+definitions', instead of both queuing them in *DISPATCH-FORMS*.  The
+core is the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Give host PCL's classes and generic functions their sources
+
+Host PCL's evaluation of a DEFCLASS or DEFGENERIC gets the source
+location where the cross-compiler compiles it, as compiled code does:
+SB-C:SOURCE-LOCATION is the host's NIL stub, so classes and generic
+functions had no sources in the core, unlike master's.  A definition
+host PCL has already (PCL proper's) gets its location as the hook sees
+it: a generic function's, or a meta-braid class's early definition's,
+with its slots', which the class and its accessor methods are made of
+again at the end of pass 2.
+
+The core now has sources for 270 of 292 generic functions (the
+master-like core: 186 of 293, without accessor generic functions'),
+all 58 standard classes and all 734 methods (102 accessor methods had
+none).  The new test checks a few, and passes on both.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Drop make-host-1's noting of PCL proper's definitions
+
+CALL-NOTING-PCL-HOST-DEFINITIONS wrapped each of PCL proper's files in
+make-host-1 to note the SB-PCL symbols it defined, and to give the
+cross-compiler the macros it defined and the host PCL's WITH-SLOTS and
+WITH-ACCESSORS.  Instead:
+
+- Genesis dumps the target's globals that hold PCL objects: the
+  variables the cross-compiler knows the target defines, not those
+  bound after a snapshot taken as host PCL boots, which the notes
+  amended.  *SGF-WRAPPER* and *!EARLY-CLASS-SLOTS*, the host's only,
+  are no longer written; *!EARLY-CLASS-PREDICATES*, a DEFPARAMETER of
+  names, is (87 globals instead of 88).
+- INSTALL-PCL-MACROS informs the cross-compiler how to expand PCL's
+  macros using the host's as host PCL is built, as src/code/macros.lisp
+  does for DEFMACRO's, so boot.lisp's WITH-SLOTS and WITH-ACCESSORS are
+  master's DEFMACROs again.
+
+defun-load-or-cload-xcompiler.lisp is master's again; the core's
+objects are the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Compile PCL proper in make-host-1 as any host file
+
+PCL proper's files lose the :HOST-DEFINITIONS flag, whose last use was
+muffling all of the host's warnings about them.  HOST-CLOAD-STEM is
+master's again, and any warning in PCL proper stops make-host-1 (there
+were 198 full ones, and 279 style warnings):
+
+- The target's optimization qualities, which the host does not know,
+  are #-SB-XC-HOST in functions' own declarations.  In the code that
+  PCL generates, which the host's copies of its generators also write
+  for the target, TARGET-QUALITIES leaves them out only while
+  make-host-1 compiles PCL proper.
+- *OPTIMIZE-SPEED* is spliced as files are read, on the host.  The
+  host's has only what the host knows; cross-compiling macros.lisp
+  sets the target's, which is unchanged.
+- PROCLAIM-DISPATCH-GFS tells the host of the generic functions host
+  PCL has made, and host-pcl.lisp declares the target's functions and
+  variables that host PCL never uses.
+- SET-FUN-NAME, FIND-CLASS's compiler macro and GLOBAL are the
+  target's only; the host's WITH-RECURSIVE-SYSTEM-LOCK evaluates its
+  lock.
+
+Serial and parallel builds and the tests pass, but for
+REMOVING-A-CLASS.  Of 25131 functions, those whose instructions change
+(but for addresses) are GENERATING-LISP and the macro
+BIND-FAST-LEXICAL-METHOD-FUNCTIONS, whose expansions are the same, and
+in a parallel build two others, by order only; TARGET-QUALITIES is new.
+The functions' xrefs and sources are the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Write PCL proper's methods and generic functions as any others
+
+DEF!METHOD and DEF!GENERIC are gone: in make-host-1, SB-XC:DEFMETHOD
+tells by the generic function.  The host's own methods are those of
+PRINT-OBJECT and MAKE-LOAD-FORM, for the cross-compiler's structures;
+every other DEFMETHOD, and every DEFGENERIC, that make-host-1 loads is
+PCL proper's, which host PCL makes.
+
+generic-functions.lisp, cpl.lisp and fsc.lisp are master's again, and
+the diff from master is 347 lines smaller each way.  The core is the
+same but for the two macros.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Evaluate make-host-2's definitions, without pass 2
+
+Host PCL evaluates a DEFCLASS or DEFGENERIC that make-host-2 compiles,
+as any Lisp would.  Only PCL proper's definitions are recorded, get
+host methods in the dispatch layer, and have their generic functions
+allocated before any is initialized, which its bootstrap needs.  So
+the dispatch layer is built once, of PCL proper's 195 generic
+functions (it had 286):
+
+- MAKE-PCL-DEFINITIONS replaces PASS-2-DEFINITIONS, which ran for each
+  definition; nothing in it asks any more what is made already.
+- Generic functions of their own class (Gray streams') are not
+  special (*DISPATCH-GFS-OF-OWN-CLASS*).
+- The meta-braid's accessors come from the early class definitions,
+  not from DEFCLASS forms made of them, and so do its superclasses
+  (*DISPATCH-SUPERS*).
+
+The core is the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Finalize classes as they are defined, and share the stand-ins
+
+Host PCL finalizes a DEFCLASS's class where it defines it, rather than
+keeping a list of the names for the end of pass 2.  FIND-CLASS,
+CLASS-NAME and SLOT-VALUE get their cross-compiler stand-ins as the rest
+of CLOS's names do.  The core is the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Give ENSURE-ACCESSOR and LOAD-DEFCLASS one name each
+
+The host forgets their early definitions before it defines the real ones,
+as master does for LOAD-DEFCLASS on the target, so the real ones need no
+name of their own.  fixup.lisp's host forms no longer ask whether host
+PCL is ready, which it always is there.  HOST-PCL-CLASS-TYPEP is called
+by name rather than through a variable.  The core is the same but for
+the names.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make the cross-compiler's generic functions the host's
+
+In make-host-1, DEFGENERIC and DEFMETHOD are the host's CLOS's, as
+DEFSTRUCT is the host's, rather than only PRINT-OBJECT's and
+MAKE-LOAD-FORM's methods.  Only PCL's own, those in package SB-PCL, are
+host PCL's.  So the compiler and the type system can have generic
+functions without being listed anywhere.
+
+Host PCL's generic function keeps the function whose name it takes, for
+the host's calls: the cross-compiler's own generic function, the host
+dispatch of PCL's, or a stand-in of cross-misc.lisp's.  It had looked for
+that by name, for STANDARD-GENERIC-FUNCTIONs only.  MAKE-LOAD-FORM is the
+cross-compiler's generic function again, as on master, instead of
+XC-MAKE-LOAD-FORM, and the compiler's and genesis's CL:CLOSE, ... are
+master's.  CALL-AS-HOST-PCL really restores the host's macros now: it
+had saved SB-XC's.
+
+With VALUES-TYPE-MIN-VALUE-COUNT and VALUES-TYPE-MAX-VALUE-COUNT made
+generic, the cross-compiler, cold init (before the type system is set up)
+and the target all call them.  With the list of names, make-host-1 failed.
+
+Genesis's names are already those host PCL has, so HOST-PCL-CANONICAL is
+gone, as is the search for functions installed under other names, of
+which there are none left.  The core is the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove PCL's checks for whether it has booted
+
+All but four of the places that asked whether PCL's classes and generic
+functions work (master's **BOOT-STATE**) always found that they did, on
+the host as in the target: host PCL dispatches with the host's CLOS
+before it makes any.  Their early-PCL branches are gone, as are
+!EARLY-GF-NAME and the early versions of
+MAKE-SPECIALIZER-FORM-USING-CLASS and SPECIALIZER-TYPE-SPECIFIER.  The
+host's MAKE-METHOD-FUNCTIONs, compiled before host PCL is built, need only
+MAKE-METHOD-LAMBDA and MAKE-METHOD-INITARGS-FORM.
+
+Each place's answers were logged throughout a build to find the four.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Define host PCL's functions by their names
+
+Host PCL's ENSURE-GENERIC-FUNCTION (master's definition again),
+CLASS-HAS-A-FORWARD-REFERENCED-SUPERCLASS-P, (SETF SLOT-VALUE),
+PCL-COMPILE and weak set functions are its only definitions, or replace
+the cross-compiler's where they are defined, rather than being installed
+over others as host PCL is built (INSTALL-HOST-PCL-OPERATORS).
+
+The tables of host PCL's layouts and classoids are gone: its classoids
+are the STANDARD-CLASSOIDs, and its layouts are theirs, which a build
+checked.  The core is the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove the handling of early methods
+
+Methods are never (:EARLY-METHOD ...) lists now.  boot.lisp's
+description of the bootstrap is of the one that host PCL does, rather
+than of early generic functions.  MAKE-A-METHOD and the others that were
+NOTINLINE for their early definitions need not be.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Hash host PCL's generic functions alike in every build
+
+Their hashes came from the host's RANDOM, the only use of it in the
+cross-compiler, so builds were the same only as long as the host's random
+state was.  They come from the order in which host PCL makes them now,
+as CTYPE-RANDOM's do on the host.
+
+With a host that seeds *RANDOM-STATE* randomly, two builds differed in
+host-pcl-objects.lisp-obj and 2292 bytes of the cold core.  Now they are
+the same but for the build ID, as are two builds of an ordinary host, one
+at a time or in parallel, and as master's are.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make PCL's tables first in cold init, not when first needed
+
+The hash tables that CLOS may need before the toplevel forms that would
+make them are made by !PCL-TABLES-COLD-INIT, as soon as hash tables can
+be, before cold init first prints.  DEFINE-COLD-INIT-TABLE defines them,
+otherwise as on master, and what uses them is master's again: they had
+accessors that made them when first needed, which the end of cold init
+redefined (DEFINE-LAZY-TABLE, !SETTLE-LAZY-TABLES).
+
+Genesis writes the entries of all of them alike, rather than the function
+generators and the pv tables each in its own way, and dumps the tables
+that DEFINE-COLD-INIT-TABLE notes, instead of two lists of them.
+*!BRAID-DUMPED*, which was always true, is gone.
+
+The tables come out with the same entries, tests, weakness and
+synchronization.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove host PCL's recipes
+
+They stood for what only the target could make, but could not be written:
+they were only prototypes, which are the target's to make, and which the
+dumper reset.  Host PCL leaves those empty instead: NIL where
+CLASS-PROTOTYPE makes them, and unbound for a built-in class's.  The
+values of the globals genesis dumps are simply those that hold nothing
+the host made for itself, but for *BUILT-IN-CLASSES*, whose prototypes
+are the target's.
+
+A funcallable instance proxy starts with the target's unset function as
+its function, rather than keeping it beside.  That function no longer
+says that a generic function is not set up yet, which all are.
+
+Comments no longer name what has gone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Set the built-in classes' prototypes as cold init ends
+
+CLASS-PROTOTYPE had a method on built-in classes that took the prototype
+from *BUILT-IN-CLASSES* when first asked.  RANDOM-CLASS has none: the
+method returned the unbound marker, where master signals UNBOUND-SLOT.
+Now PCL's hook into the system sets them all, the method is gone, and
+CLASS-PROTOTYPE signals as on master.  The prototypes of all 772 classes
+are otherwise as they were.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Dump host PCL's functions as any others
+
+A method's function is written as a TEMPLATE-LAMBDA's closure over
+nothing, and a global function with FOP-KNOWN-FUN, so the table of
+methods' functions and genesis's :METHOD-FUNCTION and :GLOBAL-FUNCTION
+operations are gone.  Host PCL fills in only its own layouts, so genesis
+need not keep which it made; an empty slot table is made in one place.
+
+The :XC-CLASSOID-REQUIRED check, which no class ever came to, and the
+report that went to genesis through the fasl, with a histogram for
+debugging, are gone.  The target's instructions are the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make noted methods in one place
+
+!INSTALL-COLD-METHOD, which only host PCL called, is part of
+MAKE-NOTED-METHOD, so it is no longer in the target.  Every method the
+cross-compiler notes has initargs: its ones for methods without, an
+early DEFMETHOD's, are gone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Run no toplevel forms of PCL's later than where they are
+
+!CAPTURING had host PCL run three forms later than their files did.  Two
+are host functions that it calls: braid.lisp's links of classoids to
+their classes and dlisp3.lisp's dfun constructors.
+STANDARD-COMPUTE-DISCRIMINATING-FUNCTION compares with #'SLOT-VALUE-...,
+as SPECIAL-CASE-FOR-COMPUTE-DISCRIMINATING-FUNCTION-P does, rather than
+with load-time values of them, so the host can load it before they are
+made, and in cold init it needs no load-time values.
+
+The rules of which classes' subclasses may not share superclasses are in
+methods.lisp again, and the standard and OR method combinations in
+defcombin.lisp, rather than in fixup.lisp, which calls them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+Scrub the control stack before the :REMOVING-A-CLASS test's GC
+
+Nothing in the heap refers to the class: SEARCH-ROOTS finds no path to
+it, and a GC in another thread collects it.  A stale word on the main
+thread's control stack kept it, in frames that the GC's own calls then
+cover.  Other tests of weak pointers scrub the stack for this.  The test
+failed five times of five before, and passes five times of five now.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Let genesis resolve classoid cells and LAYOUT-OF's vector
+
+A type test of a class, and LAYOUT-OF, now work in any file's code from
+the start of cold init. Their classoid cells and **PRIMITIVE-OBJECT-LAYOUTS**
+used to be load-time values, which cold init only computes when it gets to
+them, and that crashes whatever runs sooner. Genesis hid this for PCL alone
+by queueing the load-time values of the files in src/pcl ahead of everything
+else's, and code that host PCL generated read the vector's variable each
+time. Neither helps the rest of the system use CLOS.
+
+The cross-compiler dumps a classoid cell as a leaf, as it does a CTYPE, and
+genesis finds or makes the cell. It makes the layout of CLASSOID-CELL from
+the structure's description, since code refers to cells before the file that
+defines them is loaded. For the load-time value of a global variable,
+genesis uses the value it has given the variable. If it hasn't given it one,
+cold init reads it, as before.
+
+This removes the queue of PCL's load-time values and
+*LOAD-TIME-VALUE-OF-GLOBAL-READ*. PCL's random state is set with its tables
+as cold init begins, so DEFINE-COLD-INIT-TABLE is now
+DEFINE-COLD-INIT-GLOBAL, and ltv.lisp and target-random.lisp are the same as
+upstream's again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make the system's condition accessors generic functions
+
+All 176 of them are now generic functions with methods on their
+conditions' classes, as DEFINE-CONDITION makes for everyone else; before,
+only 2 were. Host PCL makes each condition's class, with its slots and
+their accessors, as the cross-compiler gets to its DEFINE-CONDITION, and
+genesis writes them.
+
+The system's accessors used to be closures, because DEFINE-CONDITION ran
+before CLOS worked. Three things existed only for that: the early
+INSTALL-CONDITION-SLOT-READER and -WRITER, late-condition.lisp, which
+replaced them at the end of the build, and the hook that told PCL about new
+conditions. All three are gone. %DEFINE-CONDITION makes the PCL class,
+which adds its slots' accessors as other classes do.
+SAME-FILE-REDEFINITION-WARNING can share its reader's name now.
+
+An accessor named after one of CL's functions, such as TYPE-ERROR-DATUM,
+leaves the host's alone. ENSURE-GENERIC-FUNCTION now keeps the host's
+function for the host's own calls, so every way to make a generic function
+does this. Giving the host each condition moves from DEFINE-CONDITION to
+the same hook, so the macro is upstream's again.
+
+This also fixes two bugs. REINITIALIZE-INSTANCE of a condition class
+dropped the superclasses and slots it wasn't given, and a redefinition of a
+condition kept the methods of readers it no longer had.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove more of what CLOS arriving late needed
+
+%TARGET-DEFSTRUCT makes a structure's CLOS class directly, passing its
+accessor functions as arguments. It used to call the hooks in
+*DEFSTRUCT-HOOKS*, which were empty until PCL could make classes, and pass
+the functions in a special variable, *STRUCT-ACCESS-FRAGMENTS*.
+!TARGET-DEFSTRUCT-ALTMETACLASS goes too. It only called the hooks, and
+every structure that used it is now cold, where there were none.
+
+109 of the 170 functions in undefined-fun-allowlist.lisp-expr are now
+defined in cold files. This removes the 104 of them that PCL defines,
+including all the Gray stream and extensible sequence functions. A serial
+build without the list shows that the other entries about PCL are needed.
+
+It also removes:
+
+- the host's early ENSURE-ACCESSOR, which nothing called, and the list of
+  accessors it kept
+- code in ctor.lisp that set the system's initialization methods on first
+  use, which the host sets
+- the three copies of CLASS-PROTOTYPE, now one method on SLOT-CLASS
+- NOTINLINE declarations for MAKE-INSTANCE, because of a compiler macro it
+  no longer has
+- a check that FUN-DOC is defined
+- initial-method.lisp, whose one function left, a check of the
+  cross-compiler, moves next to !XC-SANITY-CHECKS
+
+!HOOK-PCL-INTO-SYSTEM has nothing left to hook up, so !FINISH-GENESIS-BRAID
+takes over the rest of it and moves to fixup.lisp.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make generic functions and sealed classes match upstream's
+
+Comparing the finished core with upstream's turned up differences that the
+test suite doesn't catch. The two in the compiled code are bugs.
+
+Code compiled before a user's method was defined trusted what DEFKNOWN says
+of the stream functions. It took INPUT-STREAM-P to return a boolean, so
+(TYPEP (INPUT-STREAM-P X) 'BOOLEAN) failed with a TYPE-ERROR, and it left
+out calls whose values weren't used, so the user's method never ran. The
+first such method also gave a style warning about the function's type.
+Upstream's PCL replaces these entries as it defines its generic functions,
+after the DEFKNOWNs. Genesis wrote some of them, but cold init then ran the
+DEFKNOWNs and FTYPE declarations over them, and it had none for the generic
+functions made in make-host-2. Now host PCL writes the names of all its
+generic functions, and !FINISH-GENESIS-BRAID sets their entries last and
+clears their FUN-INFO. ATTACH-GENERIC-FUNCTION-INFO is gone. CLASS-NAME
+loses its UNSAFELY-FLUSHABLE attribute, which upstream keeps.
+
+Cold init unsealed 58 frozen structure classes, warning each time, until
+their declarations sealed them again. Genesis writes them sealed, but host
+PCL wrote only the subclassoids that PCL makes, so each DEFSTRUCT looked
+like a new subclass. It now writes every classoid's but the built-in ones',
+which cold init registers.
+
+T, STREAM, CONDITION and the other classes of the meta-braid that aren't
+made again now have their source locations.
+
+It also removes three workarounds: the clause of the cold WARN that ignored
+redefinitions, which upstream prints too, warm-error.lisp's reparsing of
+function types it couldn't parse before CLOS, and a NOTINLINE declaration
+for SPECIFIER-TYPE in PCL-INSTANCE-P's transform.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Random stuff to make it possible to make classes and methods early.
+
+- Host PCL fills the caches of MAKE-INSTANCE, ALLOCATE-INSTANCE,
+  INITIALIZE-INSTANCE and SHARED-INITIALIZE for the classes of the files
+  before PCL's. Their effective methods check keywords, which takes
+  compiled code. It fills the caches of those classes' accessors too, and
+  cross-compiles their slots' initforms and default initargs.
+- A cache gets only the classes that have an applicable method. A generic
+  function whose methods return constants, such as (what will be) HOST-CUSTOMARY-CASE, has
+  a kind of cache that can't hold any others.
+
+Host PCL's (SETF FIND-CLASS) now records the class's classoid, as the
+target's does. Otherwise nothing does for a class with no slots, such
+as for the (what will be) HOST class.
+
+WIP pcl: Use the real WARN in cold init
+
+There were two versions of WARN and STYLE-WARN. Cold init used the one in
+cold-error.lisp, which printed the datum and arguments without making a
+condition, and warm-error.lisp replaced it, as condition handling didn't
+work soon enough in cold init. It does now, once the DEFINE-CONDITIONs have
+run: handlers, MUFFLE-WARNING and reports all work before the type system
+is initialized. So the real versions move to cold-error.lisp, and
+warm-error.lisp and *!COLD-WARN-ACTION* are gone.
+
+What stopped the real WARN in cold init was INFINITE-ERROR-PROTECT, which
+halts until *MAXIMUM-ERROR-DEPTH* is set. Cold init set it near the end and
+now does so after the toplevel forms, so an ERROR after them makes a
+condition and runs the handlers too, instead of halting.
+
+WARN ignores what comes before that, as the first few conditions can't be
+made yet: genesis doesn't write a condition's layout, slots or report. In
+practice, that's seven warnings, for six of SBCL's own constants with
+asterisks in their names and the setf macro for GETHASH. The early WARN
+ignored these too. The one other warning in cold init is now a proper
+report.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Fix release builds
+
+Builds without SB-DEVEL failed while building sb-introspect. Release builds
+drop internal symbols that nothing refers to, and SB-PCL::CALL was one, as
+its only use was in the names of methods that this branch no longer makes.
+sb-introspect had a special case for those methods, which is gone too.
+
+Release builds also failed three tests that either pass or are skipped with
+SB-DEVEL:
+
+- genheaders: NAMED-LAMBDA in cross-misc.lisp needs HOST-NAMED, so
+  cross-pcl.lisp is now loaded to make the headers.
+- hide-packages: the alien type helpers kept the string "SB-ALIEN". They now
+  use the package itself.
+- mop: the test of condition accessors used a macro that release builds
+  drop. It now uses the MOP.
+
+The SB-DEVEL-only DEFPRINTER for LEXENV is gone. It replaced the method from
+DEFSTRUCT's :PRINT-FUNCTION, so null lexenvs no longer printed as
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Assume nothing of the host's functions, or of its order
+
+Host PCL found out what the target's function was from the host's: its
+name, by FUNCTION-LAMBDA-EXPRESSION, or its entry in a table of the
+host's functions (*HOST-TEMPLATES*, *HOST-FUN-NAMES*).  But a host need
+not know its functions' names, and may give one function for several
+lambda expressions.  f0357a173f only worked around SBCL's doing so.
+
+Now each function that host PCL may write is a closure of its own over a
+record, a HOST-FUNCTION, that says what the target's is.  PCL's code
+makes it so (TEMPLATE-LAMBDA, MAKE-INITFUNCTION), or asks for a global
+function by name (!GLOBAL-FUNCTION).  Writing any other is an error.
+NAMED-LAMBDA is upstream's again, so the C headers don't need
+cross-pcl.lisp.
+
+What host PCL makes and writes is in an order of its own rather than
+that of the host's hash tables and packages: that in which it made its
+generic functions and other funcallable objects, or by name for its
+classes and globals, and by the keys of its tables.  If two keys of a
+table would sort alike, that is an error.  It no longer makes objects
+in the middle of mapping over the tables they may be added to.
+
+Also remove definitions that CCL rejects as duplicates:
+
+- wrapper.lisp's !BOOT-MAKE-WRAPPER, which only the host called
+- MAKE-GF-HASHSET on the host, which has its own
+- the cross-compiler's stand-ins for SLOT-VALUE and others are not
+  DEFUNs, as PCL defines some of them again
+
+Built serially with SBCL, the CLOS objects of the core are the same, and
+the parallel tests pass.
+
+WIP pcl: Make method combinations' sets early, and remove leftovers
+
+A method combination's generic functions, which genesis writes as a
+list, were made into the set both when first needed
+(METHOD-COMBINATION-GF-SET) and at the end of cold init.  Now
+!PCL-GLOBALS-COLD-INIT makes the sets, finding the slot by its index as
+it can't call generic functions yet, and what uses them is upstream's
+again.
+
+STANDARD's set grows past its first storage, and HASHSET-REHASH reads
+*HASHSET-PRINT-STATISTICS* before its toplevel form has set it, so cold
+init sets it first.
+
+Also remove:
+
+- genesis's adjustment of its TLS counter, for when it ran in
+  make-host-2's process
+- genesis's LET around pushing a load-time value's fixup
+- warm.lisp's case for src/pcl, whose files are all cold now, and its
+  FIXME about compiling PCL
+- comments that name the boot state, fixup.lisp's sweep and pass 2 in
+  genesis
+
+The CLOS objects of the core are the same.  Of the cross-compiled files,
+only those edited here change, but for source locations in
+host-pcl-objects.lisp's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make the REAL-* functions methods where they are defined
+
+fixup.lisp defined PCL's methods as calls of functions (REAL-...), as it
+made upstream's early generic functions real ones.  Nothing else called
+19 of them, so they are the methods now, in boot.lisp and methods.lisp,
+with fixup.lisp's lambda lists.  The LABELS functions that some of them
+used are DEFUNs, as methods are to be top level forms.
+
+fixup.lisp keeps the methods that call functions with other callers:
+REAL-ADD-METHOD, REAL-GET-METHOD, the two that the host uses until
+host PCL makes their generic functions (REAL-MAKE-METHOD-LAMBDA and
+REAL-MAKE-METHOD-INITARGS-FORM), and COMPUTE-EFFECTIVE-METHOD's two.
+They are plain DEFMETHODs, so the macro that parsed their lambda lists
+goes.
+
+Nine of the functions weren't top level definitions, which
+undefined-fun-allowlist.lisp-expr listed; a serial build has no need of
+those entries now.  The CLOS objects of the core are the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Link conditions' classoids and layouts in genesis
+
+Genesis wrote a condition's classoid without its layout, and the layout
+without its classoid, for %DEFINE-CONDITION to link in cold init.  Host
+PCL's classoids of conditions have their layouts, as those of PCL's
+classes do, so now it writes them, and genesis gives such a layout its
+classoid, as it does a structure's.  Genesis writes the subclassoids
+that registering the layout would add already.
+
+The CLOS objects of the core are the same, and the parallel tests pass.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Write conditions' slots and reports in genesis
+
+Host PCL set a condition's slots and default initargs in its classoid to
+make its class, and then cleared them, for %DEFINE-CONDITION to make
+again in cold init, with the hairy slots.  Now it leaves them, and
+genesis writes them, so nothing of %DEFINE-CONDITION is left to do for
+the system's conditions in cold init but their documentation:
+
+- SET-CONDITION-CLASSOID-SLOTS does the part about slots, on the host as
+  on the target, before the class is made of them.
+- Report functions are known to genesis by the names they have,
+  (CONDITION-REPORT name).
+- Genesis makes the layouts of conditions that no code refers to, and
+  makes their names types at its end.
+
+The cases for cold init in %DEFINE-CONDITION and
+%%COMPILER-DEFINE-CONDITION go.  A system condition can't have a slot of
+:CLASS allocation, whose value would be the host's; none does, and it
+would be an error.
+
+The CLOS objects of the core are the same, and the parallel tests pass.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Signal conditions from the start of cold init
+
+WARN ignored what came before cold init's toplevel forms had run, as
+conditions couldn't be made.  Genesis writes them now, so WARN's check
+goes, and cold init sets what signaling reads as it begins, in all
+builds: *MAXIMUM-ERROR-DEPTH*, the depth and *BREAK-ON-SIGNALS*, the
+handlers' initial value and, with SB-DEVEL, MAKE-CONDITION's flag.  WARN
+and ALLOCATE-CONDITION find classoids by their cells, which genesis
+makes, rather than as load-time values.
+
+Two warnings that were ignored aren't given before the type system is
+initialized: that six constants are named like variables, which they are
+on purpose, and that GETHASH has a setf macro and function.
+
+HANDLER-BIND of a condition type doesn't work before its load-time
+values are computed.
+
+The CLOS objects of the core are the same.  The parallel tests pass with
+SB-DEVEL.  In a release build without SB-EVAL all but genheaders pass,
+which needs an interpreter.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make cross-condition.lisp's package lock types conditions
+
+They were DEFTYPEs, of whose names cross-compiling target-error.lisp
+defines conditions.  CCL 1.12.2 doesn't let a class replace a DEFTYPE,
+and make-host-2 stopped there.  Now they are conditions, as the
+target's are.
+
+With SBCL, the CLOS objects of the core are the same, and the parallel
+tests pass.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Link structures' classoids and layouts in genesis
+
+As conditions' are: host PCL writes the layouts of structures' classoids
+too, so cold init's %COMPILER-SET-UP-LAYOUT has none to register.
+
+The CLOS objects of the core are the same, and the parallel tests pass.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove a stand-in that PCL defines again
+
+CCL 1.14 rejects std-class.lisp's CLASS-HAS-A-FORWARD-REFERENCED-SUPERCLASS-P
+as a duplicate of cross-type.lisp's as it compiles it, before the FMAKUNBOUND
+between them.  Nothing needs it before PCL's is loaded.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Define conditions by %DEFINE-CONDITION in host PCL
+
+Host PCL took a cross-compiled DEFINE-CONDITION's expansion apart, by the
+positions of %DEFINE-CONDITION's arguments, to make the condition itself
+(XC-DEFINE-CONDITION).  Now DEFINE-CONDITION's own expansion, when
+cross-compiled, has host PCL evaluate the same definition, as it does a
+DEFCLASS's, with initfunctions and a report function that genesis can
+write.  %DEFINE-CONDITION is whole again, and the macroexpand hook has no
+case for conditions.
+
+Initfunctions are given the names of their functions in the core as they
+are made, so nothing has to register them after that.
+
+The CLOS objects of the core are the same, and the parallel tests pass.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Read print-object.lisp in any host
+
+It read forms in SB-C and SB-KERNEL by SBCL's extension of a package
+prefix to a whole form.  Now that the file is cross-compiled, other
+hosts read it too, and CCL rejects that.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Link every classoid and layout in genesis
+
+Host PCL writes the layouts and subclassoids of all classoids now, those
+of built-in classes and of funcallable structures too, so cold init has
+none to register.  For the built-in classes it only sets their
+predicates and type info: it no longer unseals, registers and seals them
+again, and needs only their names, translations and predicates.
+
+That leaves nothing to find in *!INITIAL-LAYOUTS*, so it is gone, with
+genesis's names of PCL's layouts to leave out of it.  Genesis itself
+checks that each layout is its classoid's, as !CLASS-FINALIZE did.
+
+The CLOS objects of the core are the same, and the parallel tests pass.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Dump PCL's globals without looking into their values
+
+Host PCL walked the value of each of PCL's variables, to find whether it
+held what only the host has.  It writes them all now but for those cold
+init sets (DEFINE-COLD-INIT-GLOBAL) and *BUILT-IN-CLASSES*, and writing
+such a value is an error as anywhere else.  The two others that it left
+out, *LONG-METHOD-COMBINATION-FUNCTIONS* and *SLOT-NAME-LISTS*, are
+DEFINE-COLD-INIT-GLOBALs.  Those written are the same as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Don't compile the target's functions for the host
+
+PCL-COMPILE had the host compile what PCL generates, as well as noting
+it for the cross-compiler, but as the host dispatches with its own CLOS
+it never called the result.  Calling one is an error now.
+
+CCL 1.14 on ARM64 can't compile some of them, as they close over 30 or
+more variables.  And the macros the host expanded as it compiled them
+used up the target's gensym counter, so the names in the core depended
+on the host.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Build host PCL without SBCL's tables, UNION and printer
+
+More of what host PCL took from its host:
+
+- DEFINE-COLD-INIT-GLOBAL made the host's tables with arguments that
+  only the target's MAKE-HASH-TABLE takes (:WEAKNESS, :SYNCHRONIZED).
+  The host's are MAKE-SYSTEM-HASH-TABLE's now.  The form it records, of
+  which cold init makes the target's, keeps them.
+- UNION's order differs between hosts, and was that of effective slots'
+  initargs, of the keywords in generic functions' types, and of those
+  that generated code checks.  ORDERED-UNION has one order.
+- DISPATCH-SYMBOL named the dispatch layer's classes and generic
+  functions as the host prints their names, which depends on the
+  readtable.  In make-host-2, CCL printed them another way than in
+  make-host-1.  Now it is of the names of their symbols and packages.
+- ecd.lisp's early LOAD-DEFCLASS is not a DEFUN, as CCL rejects
+  std-class.lisp's as a duplicate.
+
+With CCL 1.12, make-host-1 now gets through building host PCL (resumed
+from what it had compiled), and its C headers are the same as SBCL's.
+
+Built serially with SBCL, the CLOS objects of the core are the same.
+The parallel tests pass with all but the change to DISPATCH-SYMBOL,
+which changes none of the cross-compiled files.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Compile only methods' functions
+
+A cross-compiled DEFMETHOD's expansion was found by taking its
+DEFMETHOD's apart, so as to expand it once (EXPAND-DEFMETHOD-ONCE).  It
+noted the method for host PCL to make, and all of it was compiled into a
+function that was never called, for the method's function in it.
+
+Now the cross-compiler's DEFMETHOD is a top level form as any other,
+which is expanded once.  Host PCL evaluates the LOAD-DEFMETHOD it
+expands into, as it does other definitions, but with a function that
+genesis knows by its name, and only that function is compiled.  A
+DEFGENERIC's :METHODs are top level DEFMETHODs after its definition, so
+nothing needs %IN-HOST-FORM.  They are made by functions that the macros
+call, which are the host's even once boot.lisp is cross-compiled, so the
+macroexpand hook is only for DEFCLASS and DEFINE-METHOD-COMBINATION.
+
+The CLOS objects of the core are the same but for the source locations
+of boot.lisp's methods after its new function, and the parallel tests
+pass.  The core is 720 KB smaller, as the functions never called were in
+the methods' code.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Give system methods' functions their methods
+
+A method's function that uses CALL-NEXT-METHOD finds its method, for
+NO-NEXT-METHOD, in a cell that is a constant of its code, where making
+the method puts it.  But host PCL put a cross-compiled method in a copy
+of its cell, so in the core the cells still held their placeholder, and
+CALL-NO-NEXT-METHOD signaled NO-APPLICABLE-METHOD instead.
+
+Now the constant is a cell that genesis makes (a DEFERRED-DUMP), which it
+knows by the function's name.  Host PCL puts the method in a cell of its
+own, not the code's, so it doesn't have to copy the method's definition,
+and genesis puts the method in the one in the code.
+
+All 18 such cells have their methods now, as when CLOS was built warm.
+The other CLOS objects are the same, and the parallel tests pass, with a
+new one for this.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Don't take a chilled SBCL for the cross-compiler
+
+DEFINE-CONDITION tested for :SB-XC, to tell whether it is being
+cross-compiled, but chill.lisp adds that to a running SBCL's *FEATURES*.
+DEFINE-CONDITION then expanded into calls of host PCL's functions, which
+aren't there.  Now the macro calls functions for what differs, as
+DEFMETHOD and DEFGENERIC do: the host's are for cross-compiling only, and
+the target's know nothing of it.
+
+The chill tests only loaded and read files, so there is a new one that
+defines things.
+
+The CLOS objects of the core are the same, and the chill tests pass.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Cross-compile definitions without a macroexpand hook
+
+A cross-compiled DEFCLASS's expansion was also taken apart, by the
+macroexpand hook, for its compile-time effects, and host PCL expanded
+the form again to make the class.  Now DEFCLASS's expansion is made by a
+function, EXPAND-DEFCLASS, whose host version the cross-compiler keeps
+once it has compiled defclass.lisp.  It has host PCL evaluate the
+LOAD-DEFCLASS that it expands into, or, for a class that host PCL has
+already, only note its source.
+
+The method combinations are host PCL's, which genesis writes, so only
+the host needs their definitions.  Cross-compiled, they made only
+functions that were never called.
+
+So nothing needs the hook, COMPILE-TIME-PARTS, or a call from shared.lisp
+before each file: boot.lisp says itself that the methods of the files
+before it are the early ones.
+
+The CLOS objects of the core are the same but for the source locations
+of boot.lisp's methods after that form, and the parallel tests pass.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Leave less for cold init to repair
+
+Genesis writes the built-in classes' predicates, and that their names are
+types, so the target needs no *BUILTIN-CLASSOIDS* or code to compute it.
+
+Host PCL listed each classoid's subclassoids for genesis to write, and
+cold init made hash tables of the long lists.  Now cold init makes them
+all once, of the layouts, with ADD-SUBCLASSOID.
+
+Genesis wrote plain slot mappers for structures, which cold init replaced
+with others.  Now only cold init makes them.  That leaves slot tables to
+write of layouts that are not PCL's, with their classoids
+(:CLASSOID-FILL).
+
+CTYPE-TO-CORE made another classoid, and put it in its name's cell, if
+host PCL's writer had made one before it got to it.  The types in
+class.lisp's table of built-in classes, which genesis loaded first, hid
+that.  It uses the one there now, as the writer does.
+
+LOAD-LAYOUT needs no test of *TYPE-SYSTEM-INITIALIZED*, as cold init
+doesn't call it and the host's new layouts are :UNINITIALIZED.
+
+The CLOS objects of the core and the subclassoids are the same, and the
+parallel tests pass.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Clear host PCL's caches, not copies of them
+
+The writer found the name of every slot of every instance, so as to write
+NIL for %CACHE, and copied ARG-INFOs to clear their effective methods.
+But host PCL's build is over, so it clears its own now (CLEAR-HOST-EMFS).
+%CACHE is methods', not method combinations', and nothing sets
+GF-INFO-CNM-CHECKER, whose use is #+(OR).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Don't report pass 2's warnings
+
+WITH-PASS-2-REPORTING printed warnings that nothing acted on, which
+CALL-AS-HOST-PCL muffles, and errors, which the debugger shows.
+CALL-AS-HOST-PCL binds the printer's variables for that, as PCL's objects
+are circular.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Write funcallable instances and structures alike
+
+Genesis had two pairs of operations for them, which differed only in the
+layout and in how many info slots they fill.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove *HOST-WRAPPERS*
+
+!BOOT-MAKE-WRAPPER is called once for each class, so nothing was ever
+found in it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make the structure classes only once
+
+HOST-FIND-CLASS makes the classes of structures and conditions when they
+are first asked for, so make-host-1 needn't make them all.  As make-host-2
+ends, host PCL makes the rest.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make method combinations' sets in !FINISH-GENESIS-BRAID
+
+Genesis wrote each method combination's set of generic functions as a
+list, and cold init made a set of it, by the index of its slot.  But
+nothing needs the sets before !FINISH-GENESIS-BRAID, which goes through
+the generic functions anyway, so it puts each in its set.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make PCL's layouts by the cross-compiler's functions
+
+Host PCL replaced MAKE-LAYOUT and REGISTER-LAYOUT with its own for the
+layouts of PCL's classes.  Now the cross-compiler's make those too: with
+their flags and bitmaps, and hashes that aren't random, and replacing one
+invalidates only the old one.
+
+So the cross-compiler knows the subclassoids of PCL's classes that don't
+come from the meta-braid, too.  LOGICAL-PATHNAME-TRANSLATIONS no longer
+tests for a HOST that is a LOGICAL-HOST anyway.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Fill in host PCL's objects once, at the end
+
+The writer filled in the objects it had made so far before each of its
+operations and each generic function, as genesis used to look for what
+they led to.  It doesn't anymore.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Write host PCL's structures in its writer
+
+The writer marked each of its structures as valid, for the dumper to
+check and then hand to a function only the writer used.  Now the writer
+calls that itself, so it, what fills the structures in and the queue of
+fills are the writer's, and DUMP-STRUCTURE is upstream's again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make closures in FOP-CLOSURE
+
+Its three functions had no other callers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Name closures' variables by strings
+
+Genesis matched a template's variables with the values given for them by
+symbol or, as a gensym comes back from a fasl as another symbol, by name
+if both were uninterned.  Now the fasls have only their names.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Fill in every layout alike
+
+The writer gave the layouts of PCL's classes their classoids and slot
+tables as it filled them in, but any other class's layout got them from
+its classoid, so it had to write the classoids of all the classes.  Now
+each layout gets them, and writing the classes reaches their classoids.
+
+The layouts that the file's own code refers to are in the fasl's table
+already, so the writer takes them out, to write and fill them in again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make layouts that aren't PCL's by FOP-LAYOUT
+
+The writer's operation for PCL's layouts made the others too, or found
+genesis's, as FOP-LAYOUT does.  MAKE-COLD-LAYOUT gives every layout an
+empty slot table, as MAKE-LAYOUT does, rather than four by name.
+
+Another 56 layouts, mostly of built-in classes, have layout IDs now, as
+FUNCTION's and LIST's had.  The one-byte IDs are the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Call genesis's operations by FOP-FUNCALL
+
+Host PCL's objects had four fops of their own.  Now they're made by
+FOP-FUNCALL and FOP-FUNCALL-FOR-EFFECT of HOST-PCL-OP, as the types and
+classoid cells that the cross-compiler dumps are by functions that
+genesis knows, and what FOP-CLOSURE and FOP-PCL-FUNCTION did are two of
+its operations.
+
+Its arguments are in a list, as a closure's may be more than any host's
+call can take.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Use PCL's FIND-CLASS on the host
+
+The host had its own FIND-CLASS and (SETF FIND-CLASS), which it made
+SB-XC's.  Now it has PCL's.  The setter leaves the classoid and the ctors
+alone until PCL's generic functions work, as upstream's did by
+**BOOT-STATE**.  Nothing needed what the host's did before then, which
+was to call the host's CL:FIND-CLASS.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Remove functions only generated code calls
+
+The host doesn't run the code PCL generates anymore, so it doesn't need
+%INSTANCE-TYPEP, nor most of what stood for &REST and &MORE arguments.
+It mentions %ODD-KEY-ARGS-ERROR, but doesn't call it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Test types on the host by the classoids
+
+The host tested whether an object is of one of PCL's classes by the
+class's precedence list, read with a function that had no other use.  The
+cross-compiler's classoids know the same, and can be tested where the
+types are defined.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Define only the CLOS functions that the host lacks
+
+Most of SB-XC's functions of CLOS's names, which called the host's, were
+only ever PCL's, once its files were loaded.  (SETF SLOT-VALUE) can be
+PCL's from the start, rather than the host's until then.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Call CL:SYMBOL-PACKAGE, as other files do
+
+Then the host needn't define SYMBOL-PACKAGE for PCL's files.  None of
+those it loads calls PACKAGE-NAME.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Define %METHOD-FUNCTION on the host without a macro
+
+The macro that defined the host's funcallable structures was for
+%METHOD-FUNCTION and CTOR, but host PCL makes no CTORs.  So it only needs
+to declare CTOR's functions, and any other record that isn't a generic
+function's is a %METHOD-FUNCTION's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Find host PCL's generic functions one way
+
+MAKE-DFUNS looked through the funcallable objects for them, as the
+writer's HOST-PCL-GENERIC-FUNCTIONS does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Name every layout's class alike in DISPATCH-CLASS-NAME-OF
+
+LAYOUT-CLASSOID-NAME is the name of the layout's classoid.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Simplify the host's dispatch of PCL's generic functions
+
+A generic function's entry is its lambda list, which says how many keys
+to dispatch on: the only one with options is MAKE-SPECIALIZER-FORM-USING-
+CLASS, of OR.  A DEFGENERIC's :METHOD options are DEFMETHODs, the body
+is split by PARSE-BODY, and a definition the host can't make stops the
+build.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Make PCL's DEFGENERICs as make-host-2 compiles them
+
+Host PCL made PCL proper's generic functions of their DEFGENERICs in
+make-host-1, and noted only their sources as make-host-2 compiled them.
+Now it makes them of their lambda lists first and runs the DEFGENERICs
+as they are compiled, as any other file's, which then reach the
+functions' callers' types.  MAKE-SPECIALIZER-FORM-USING-CLASS puts itself
+in the meta-braid's OR, of whose options it says.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Add the meta-braid's accessors as PCL does
+
+With the braid's slot definitions filled in first, ADD-SLOT-ACCESSORS
+makes their methods, rather than code of the host's own.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Fix the style warnings that stopped CCL's make-host-2
+
+On arm64, srctran.lisp's DEF doesn't use NON-FIXNUM, as there's a VOP for
+CHECK-RANGE<<=.  INVOKE-FAST-METHOD-CALL/MORE's GENERATE-CALL is a local
+function, so CCL doesn't fold its LOOP of no elements away and complain
+that its variables are unused.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+WIP pcl: Write host PCL's funcallable instances for x86-64
+
+With compact instance headers, a funcallable instance's layout is in its
+header.  With executable funcallable instances, its trampoline is its own
+instructions, as WRITE-FUNINSTANCE-PROLOGUE writes them, with its hash
+in the second word, so the writer leaves the hash out of its slots, and
+it goes on a code page.  The instructions' words are constants of the
+x86-64 backend, for genesis too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
