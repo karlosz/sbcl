@@ -470,3 +470,23 @@ is not of type
                                     (push (incf x) list)))))
         (signal 'condition)))
     (assert (equalp '(1 1) list))))
+
+;;; Genesis writes the conditions' classes that host PCL made: a default
+;;; format control, its function's value and its form's if constant (as a
+;;; ctor uses), is the target's (a string, or a function or FMT-CONTROL that
+;;; FORMATTER made), not what the cross-compiler had of it.
+(with-test (:name (:condition :default-format-control))
+  (labels ((check-value (class value)
+             (assert (typep value '(or string function sb-format::fmt-control))
+                     () "~S's default format control is ~S" class value))
+           (check (class)
+             (loop for (key form function) in (sb-mop:class-direct-default-initargs class)
+                   when (eq key :format-control)
+                     do (check-value class (funcall function))
+                        (when (constantp form)
+                          (check-value class (eval form))))
+             (mapc #'check (sb-mop:class-direct-subclasses class))))
+    (check (find-class 'condition)))
+  (assert (search "FOO" (princ-to-string
+                          (make-condition 'sb-kernel:declaration-type-conflict-error
+                                          :format-arguments '(foo))))))

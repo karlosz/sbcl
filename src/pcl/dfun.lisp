@@ -775,7 +775,7 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
 
 (defun make-final-accessor-dfun (gf type &optional classes-list new-class)
   (let ((table (make-hash-table :test #'eq)))
-    (multiple-value-bind (table all-index first second size no-class-slots-p)
+    (multiple-value-bind (table all-index first second size no-class-slots-p classes)
         (make-accessor-table gf type table)
       (if table
           (cond ((= size 1)
@@ -786,10 +786,10 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
                        (w1 (class-wrapper second)))
                    (make-two-class-accessor-dfun gf type w0 w1 all-index)))
                 ((or (integerp all-index) (consp all-index))
-                 (let ((cache (hash-table-to-cache table :value nil :key-count 1)))
+                 (let ((cache (hash-table-to-cache table classes :value nil :key-count 1)))
                    (make-one-index-accessor-dfun gf type all-index cache)))
                 (no-class-slots-p
-                 (let ((cache (hash-table-to-cache table :value t :key-count 1)))
+                 (let ((cache (hash-table-to-cache table classes :value t :key-count 1)))
                    (make-n-n-accessor-dfun gf type cache)))
                 (t
                  (make-final-caching-dfun gf classes-list new-class)))
@@ -1158,6 +1158,7 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
   (let ((methods (generic-function-methods gf))
         (all-index nil)
         (no-class-slots-p t)
+        (classes nil)                   ; TABLE's keys, in order
         first second (size 0))
     (declare (fixnum size))
     ;; class -> {(specl slotd)}
@@ -1182,13 +1183,17 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
                      (when slotd
                        (unless (slot-accessor-std-p slotd type)
                          (return-from make-accessor-table nil))
+                       (unless (nth-value 1 (gethash class table))
+                         (push class classes))
                        (push (cons specl slotd) (gethash class table))))
                    (dolist (subclass (sb-pcl::class-direct-subclasses class))
                      (unless (class-finalized-p subclass)
                        (return-from make-accessor-table nil))
                      (aux subclass))))
           (aux specl))))
-    (maphash (lambda (class specl+slotd-list)
+    (setq classes (nreverse classes))
+    (dolist (class classes)
+      (let ((specl+slotd-list (gethash class table)))
                (dolist (sclass (class-precedence-list class)
                                (error "This can't happen."))
                  (let ((a (assq sclass specl+slotd-list)))
@@ -1204,9 +1209,8 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
                        (incf size)
                        (cond ((= size 1) (setq first class))
                              ((= size 2) (setq second class)))
-                       (return nil))))))
-             table)
-    (values table all-index first second size no-class-slots-p)))
+                       (return nil)))))))
+    (values table all-index first second size no-class-slots-p classes)))
 
 (defun compute-applicable-methods-using-types (generic-function types)
   (let ((definite-p t) (possibly-applicable-methods nil))

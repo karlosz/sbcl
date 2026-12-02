@@ -24,6 +24,15 @@
 ;;;; constants, template closures, types) as it writes any.
 
 (defvar *hp-fasl*)                      ; the fasl-output
+;;; The empty vector: one, as hosts may make one or more of their #()s
+(defvar *hp-empty-vector* (vector))
+;;; How many of SB-XC:GENSYM's symbols are written so far, which are
+;;; numbered again in that order: hosts make different numbers of them.
+(defvar *hp-gensym-count*)
+(defun hp-numbered-gensym-p (x)
+  (and (symbolp x) (not (cl:symbol-package x))
+       (let ((name (symbol-name x)))
+         (and (plusp (length name)) (digit-char-p (char name (1- (length name))))))))
 (defvar *hp-fills*)                     ; functions that dump the fills, last first
 
 ;;; Dump the operation OP (a keyword) on ARGS (a list, as there may be more
@@ -90,6 +99,18 @@
   (typecase x
     ;; a mutex the cross-compiler's MAKE-MUTEX made (cross-misc.lisp)
     ((cons (eql :mock-mutex)) (hp-alloc x nil :mutex (second x)))
+    ((simple-vector 0)
+     (unless (eq x *hp-empty-vector*)
+       (sb-c::sub-dump-object *hp-empty-vector* file)
+       t))
+    ((satisfies hp-numbered-gensym-p)
+     (let ((new (make-symbol (format nil "~A~D"
+                                     (string-right-trim "0123456789" (symbol-name x))
+                                     (incf *hp-gensym-count*)))))
+       (sb-c::dump-symbol new file)
+       (setf (gethash x (sb-c::fasl-output-eq-table file))
+             (gethash new (sb-c::fasl-output-eq-table file)))
+       t))
     (function
      ;; (Names, which genesis looks functions up by as it loads them, are
      ;; copies: not shared with what may be written yet, which the dumper
@@ -194,7 +215,8 @@
                                      (= index (index 'sb-kernel::predicate)))
                                 (sb-pcl::host-global-function (hp-predicate-name x)))
                                (t (sb-kernel:%instance-ref x index))))))))
-              :classoid name (type-of x) (eq (sb-kernel:find-classoid name nil) x))))
+              ;; (one of its name: no other is reached)
+              :classoid name (type-of x))))
 
 ;;; The target's variables in SB-PCL (those the cross-compiler knows), as
 ;;; host PCL set them: CLOS works as cold init begins, before the toplevel
@@ -250,17 +272,19 @@
 
 (defun host-pcl-dump-objects (file)
   (let ((*hp-fasl* file)
+        (*hp-gensym-count* 0)
         (sb-c::*xc-dump-object* #'hp-dump-object))
     (host-pcl-write-1))
   (sb-c::sub-dump-object nil file))
 (defun host-pcl-write-1 ()
   (let ((*hp-fills* nil)
         (table (sb-c::fasl-output-eq-table *hp-fasl*)))
-    ;; Write the layouts that the file's code refers to again, to fill them
-    ;; in: genesis finds the same ones.
+    ;; What the file's code refers to that is written again: its layouts, to
+    ;; fill them in (genesis finds the same ones), and the host's lists and
+    ;; vectors, which hosts may coalesce or not
     (maphash (lambda (x index)
                (declare (ignore index))
-               (when (typep x 'sb-kernel:layout) (remhash x table)))
+               (when (typep x '(or sb-kernel:layout cons vector)) (remhash x table)))
              table)
     (flet ((op (op &rest args) (hp-op nil op args)))
       ;; FIND-CLASS: the class in its name's classoid cell, as (SETF FIND-CLASS)

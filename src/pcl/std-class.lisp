@@ -1132,16 +1132,17 @@
                (or (member *the-class-slot-class* cpl :test #'eq)
                    (member *the-class-standard-effective-slot-definition*
                            cpl :test #'eq))))
-    (let ((gf-table (make-hash-table :test 'eq)))
+    (let ((gf-table (make-hash-table :test 'eq))
+          (gfs nil))                    ; in order
       (labels ((collect-gfs (class)
                  (dolist (gf (specializer-direct-generic-functions class))
-                   (setf (gethash gf gf-table) t))
+                   (unless (gethash gf gf-table)
+                     (setf (gethash gf gf-table) t)
+                     (push gf gfs)))
                  (mapc #'collect-gfs (class-direct-superclasses class))))
         (collect-gfs class)
-        (maphash (lambda (gf ignore)
-                   (declare (ignore ignore))
-                   (update-gf-dfun class gf))
-                 gf-table)))))
+        (dolist (gf (nreverse gfs))
+          (update-gf-dfun class gf))))))
 
 (defmethod compute-default-initargs ((class slot-class))
   (let ((initargs (loop for c in (class-precedence-list class)

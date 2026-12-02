@@ -850,12 +850,16 @@
 ;;; Otherwise, we recursively call the dumper to dump the current
 ;;; element.
 (defun dump-list (list file &optional coalesce)
-  (aver (and list
-             (not (gethash list (fasl-output-circularity-table file)))))
   (let ((circ (fasl-output-circularity-table file)))
-    (flet ((cdr-circularity (obj n)
-             ;; COALESCE means there's no cycles
-             (let ((ref (gethash obj circ)))
+    (labels ((circularity (obj)
+               ;; the list being dumped of which OBJ is a cons, not one
+               ;; dumped already
+               (let ((ref (gethash obj circ)))
+                 (and ref
+                      (not (fixnump (gethash ref (fasl-output-eq-table file))))
+                      ref)))
+             (cdr-circularity (obj n)
+             (let ((ref (circularity obj)))
                (when ref
                  (push (make-circularity :type :rplacd
                                          :object list
@@ -865,6 +869,7 @@
                        *circularities-detected*)
                  (terminate-undotted-list n file)
                  t))))
+      (aver (and list (not (circularity list))))
       (do* ((l list (cdr l))
             (n 0 (1+ n)))
            ((atom l)
@@ -880,11 +885,16 @@
           (return))
 
         ;; if this CONS is EQ to some other object we have already
-        ;; dumped, dump a reference to that instead.
+        ;; dumped, dump a reference to that instead: not a tail of a list
+        ;; of host PCL's, whose sharing may be the host's (its constants'
+        ;; coalescing)
         (let* ((table (if coalesce
                           (fasl-output-similar-table file)
                           (fasl-output-eq-table file)))
-               (index (gethash l table)))
+               (share (or coalesce (zerop n)
+                          #+sb-xc-host (not *xc-dump-object*)
+                          #-sb-xc-host t))
+               (index (and share (gethash l table))))
           (cond ((fixnump index)
                  (dump-push index file)
                  (terminate-dotted-list n file)
@@ -896,15 +906,16 @@
 
           ;; put an entry for this cons into the fasl output cons table,
           ;; for the benefit of dumping later constants
-          (let ((index (cons list n)))
-            (setf (gethash l (fasl-output-eq-table file)) index)
-            (when coalesce
-              (setf (gethash l (fasl-output-similar-table file)) index))))
+          (when share
+            (let ((index (cons list n)))
+              (setf (gethash l (fasl-output-eq-table file)) index)
+              (when coalesce
+                (setf (gethash l (fasl-output-similar-table file)) index)))))
 
         (setf (gethash l circ) list)
 
         (let* ((obj (car l))
-               (ref (gethash obj circ)))
+               (ref (circularity obj)))
           (cond (ref
                  (push (make-circularity :type :rplaca
                                          :object list

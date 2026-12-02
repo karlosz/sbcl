@@ -2922,25 +2922,22 @@ Legal values for OFFSET are -4, -8, -12, ..."
            (setf (sb-kernel:classoid-cell-classoid (sb-kernel:find-classoid-cell name :create t))
                  (sb-kernel:make-standard-classoid :name name)
                  (sb-int:info :type :kind name) :instance))))
-      ;; one of PCL's, or of the cross-compiler's (a structure's, a
-      ;; condition's, a built-in class's), which CTYPE-TO-CORE files in its
-      ;; cell: the one there already, if genesis made it (of the cold load's
-      ;; types, the cross-compiler's classoid of its name)
+      ;; the classoid of a name, one of PCL's or of the cross-compiler's (a
+      ;; structure's, a condition's, a built-in class's), filed in its cell
+      ;; as CTYPE-TO-CORE files it: the one there already, if genesis made
+      ;; it (of the cold load's types)
       (:classoid
-       (destructuring-bind (name type namep) args
-         (let ((name (host-object-from-core name)))
-           (when (and (not (cold-null namep))
-                      (eq (host-object-from-core type) 'sb-kernel::condition-classoid))
-             (pushnew name *cold-condition-names*))
-           (or (and (not (cold-null namep)) (host-pcl-cold-classoid name))
-               (let ((result (allocate-struct-of-type (host-object-from-core type))))
-                 (dolist (dsd (coerce (type-dd-slots-or-lose (host-object-from-core type)) 'list))
-                   (when (eq (dsd-raw-type dsd) t)
-                     (write-wordindexed result (+ sb-vm:instance-slots-offset (dsd-index dsd))
-                                        *nil-descriptor*)))
-                 (unless (cold-null namep)
-                   (write-slots (cold-find-classoid-cell name :create t) :classoid result))
-                 result)))))
+       (destructuring-bind (name type) (mapcar #'data args)
+         (when (eq type 'sb-kernel::condition-classoid)
+           (pushnew name *cold-condition-names*))
+         (or (host-pcl-cold-classoid name)
+             (let ((result (allocate-struct-of-type type)))
+               (dolist (dsd (coerce (type-dd-slots-or-lose type) 'list))
+                 (when (eq (dsd-raw-type dsd) t)
+                   (write-wordindexed result (+ sb-vm:instance-slots-offset (dsd-index dsd))
+                                      *nil-descriptor*)))
+               (write-slots (cold-find-classoid-cell name :create t) :classoid result)
+               result))))
       (:classoid-cell-class
        (destructuring-bind (name class) args
          (write-slots (cold-find-classoid-cell (host-object-from-core name) :create t) :pcl-class class)))

@@ -86,8 +86,26 @@
 ;;; cross-compiles into the cold core (COLD-COMPILE): those are what the
 ;;; dump refers to.  Also return the closures' parameters, and the name that
 ;;; a NAMED-LAMBDA gives them.
+;;; FORM with its numbered gensyms (SB-XC:GENSYM's) numbered again from 1,
+;;; rather than by how many the host has made so far
+(defun renumber-gensyms (form)
+  (let ((new nil) (n 0))
+    (labels ((walk (x)
+               (cond ((consp x) (cons (walk (car x)) (walk (cdr x))))
+                     ((and (symbolp x) (not (cl:symbol-package x))
+                           (digit-char-p (char (symbol-name x) (1- (length (symbol-name x))))))
+                      (or (cdr (assoc x new))
+                          (let ((symbol (make-symbol
+                                         (format nil "~A~D"
+                                                 (string-right-trim "0123456789" (symbol-name x))
+                                                 (incf n)))))
+                            (push (cons x symbol) new)
+                            symbol)))
+                     (t x))))
+      (walk form))))
 (defvar *host-pcl-cold-compiles* nil) ; (name . lambda), last first
 (defun host-pcl-cold-compile (form)
+  (setq form (renumber-gensyms form))
   (let* ((name `(template :cold-compile ,(1+ (length *host-pcl-cold-compiles*))))
          (parameters nil)
          (closure-name nil)

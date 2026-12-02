@@ -818,10 +818,6 @@
 (define-load-time-global *!genesis-table-entries* nil)
 ;;; ... and the names of its generic functions
 (define-load-time-global *!genesis-generic-functions* nil)
-;;; Toplevel forms of PCL proper, as compiled for a dumped braid
-;;; (!XC-DEFINITION, src/cold/host-pcl-dispatch.lisp): the host ran them.
-(defun !host-form (function) (declare (ignore function)))
-
 ;;; The function of a funcallable instance before it has one of its own (the
 ;;; host calls this; genesis writes the closure)
 (defun !unset-funcallable-instance-function (fin)

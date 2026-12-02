@@ -360,7 +360,7 @@
 
 ;;; Methods for the host only: FIND-METHOD-COMBINATION's answers for what
 ;;; host PCL makes before defcombin.lisp's table of method combinations has
-;;; them.  STANDARD and OR are the meta-braid's (class-init.lisp).
+;;; them: STANDARD, the meta-braid's (class-init.lisp).
 (defun host-only-methods ()
   (dispatch-class 'generic-function)
   ;; (:AROUND defcombin.lisp's, whose table has them once its toplevel
@@ -372,8 +372,8 @@
              (declare (ignore gf))
              (or (and (next-method-p) (call-next-method))
                  (and (null options)
-                      (cond ((string= name "STANDARD") *standard-method-combination*)
-                            ((string= name "OR") *or-method-combination*)))
+                      (string= name "STANDARD")
+                      *standard-method-combination*)
                  (error "host PCL: no method combination ~S ~S" name options))))))
 
 ;;; PCL proper's definitions, RECORDS, as PCL's protocol makes them.  A
