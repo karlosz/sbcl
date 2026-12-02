@@ -185,29 +185,18 @@
 
 #+sb-xc-host
 (defun !link-classoids ()
-(loop for (name . x)
-      in (let (classoid-cells)
-           (do-all-symbols (s classoid-cells)
-             (let ((cell (sb-int:info :type :classoid-cell s)))
-               (when cell
-                 (push (cons s cell) classoid-cells)))))
-      do
-  (when (classoid-cell-pcl-class x)
-    (let* ((class (find-class-from-cell name x))
-           (layout (class-wrapper class))
-           (lclass (layout-classoid layout))
-           (lclass-pcl-class (classoid-pcl-class lclass))
-           (olclass (find-classoid name nil)))
-      (if lclass-pcl-class
-          (aver (eq class lclass-pcl-class))
-          (setf (classoid-pcl-class lclass) class))
-
-      (%update-lisp-class-layout class layout)
-
-      (cond (olclass
-             (aver (eq lclass olclass)))
-            (t
-             (setf (find-classoid name) lclass)))))))
+  (loop for (name . class) in (host-pcl-classes)
+        do (let* ((layout (class-wrapper class))
+                  (lclass (layout-classoid layout))
+                  (lclass-pcl-class (classoid-pcl-class lclass))
+                  (olclass (find-classoid name nil)))
+             (if lclass-pcl-class
+                 (aver (eq class lclass-pcl-class))
+                 (setf (classoid-pcl-class lclass) class))
+             (%update-lisp-class-layout class layout)
+             (if olclass
+                 (aver (eq lclass olclass))
+                 (setf (find-classoid name) lclass)))))
 
 
 (define-condition effective-method-condition (reference-condition)

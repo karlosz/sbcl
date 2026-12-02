@@ -88,7 +88,7 @@
 (defun host-pcl-unwritable (x)
   (let ((*print-level* 3) (*print-length* 5) (*print-circle* t))
     (error "host PCL: genesis cannot write ~S~@[ (class ~S)~]"
-           (sb-pcl::dispatch-printable x)
+           (type-of x)
            (and (sb-pcl::host-instance-p x)
                 (ignore-errors (class-name x))))))
 
@@ -194,11 +194,12 @@
 ;;; The name of the predicate of the built-in class whose classoid is X
 (defun hp-predicate-name (x)
   (let ((name (classoid-name x)))
-    (if (member name '(t sb-kernel::random-class))
-        'error
-        (or (getf (cdr (assoc name sb-kernel::*builtin-classoids*)) :predicate)
-            (sb-c::backend-type-predicate (sb-kernel::built-in-classoid-translation x))
-            (error "host PCL: no predicate of ~S" name)))))
+    (case name
+      ((t) 'constantly-t)
+      (sb-kernel::random-class 'constantly-nil)
+      (t (or (getf (cdr (assoc name sb-kernel::*builtin-classoids*)) :predicate)
+             (sb-c::backend-type-predicate (sb-kernel::built-in-classoid-translation x))
+             (error "host PCL: no predicate of ~S" name))))))
 (defun hp-dump-classoid (x)
   (let ((name (classoid-name x)))
     (hp-alloc x (lambda ()
@@ -260,7 +261,7 @@
                       (hp-key-string (sb-kernel::layout-classoid-name key))))
         ((typep key 'structure-object)
          (concatenate 'string "a " (hp-key-string (type-of key))))
-        (t (error "host PCL: can't sort a table by ~S" (sb-pcl::dispatch-printable key)))))
+        (t (error "host PCL: can't sort a table by a ~S" (type-of key)))))
 (defun hp-table-entries (table)
   (let ((entries nil))
     (maphash (lambda (key value) (push (list (hp-key-string key) key value) entries)) table)

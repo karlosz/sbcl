@@ -37,11 +37,21 @@
 (defvar sb-cold::*host-pcl-record* nil) ; (kind package form), last first
 (defun sb-pcl::!host-load-record (kind form)
   `(push (list ',kind *package* ',form) sb-cold::*host-pcl-record*))
-(defmacro sb-xc:defgeneric (&whole form name &rest rest)
-  (if (eq *package* (find-package "SB-PCL"))
-      (sb-pcl::!host-load-record :generic-function form)
-      `(cl:defgeneric ,(uncross-pcl-name name) ,@rest)))
-(defmacro sb-xc:defmethod (&whole form name &rest rest)
+;;; While host PCL runs (SB-PCL::CALL-AS-HOST-PCL), they are PCL's
+;;; (SB-XC:DEFMACRO's, boot.lisp's)
+(eval-when (:compile-toplevel :load-toplevel :execute) ; (used in this file)
+  (defvar sb-pcl::*host-pcl-running* nil))
+(defun pcl-expansion (form env)
+  (declare (notinline sb-int:info)) ; (globaldb's is later)
+  (funcall (sb-int:info :function :macro-function (car form)) form env))
+(defmacro sb-xc:defgeneric (&whole form name &rest rest &environment env)
+  (cond (sb-pcl::*host-pcl-running* (pcl-expansion form env))
+        ((eq *package* (find-package "SB-PCL"))
+         (sb-pcl::!host-load-record :generic-function form))
+        (t `(cl:defgeneric ,(uncross-pcl-name name) ,@rest))))
+(defmacro sb-xc:defmethod (&whole form name &rest rest &environment env)
+  (when sb-pcl::*host-pcl-running*
+    (return-from sb-xc:defmethod (pcl-expansion form env)))
   (when (eq *package* (find-package "SB-PCL"))
     (return-from sb-xc:defmethod (sb-pcl::!host-load-record :method form)))
   (let* ((qualifiers (loop while (and rest (atom (car rest))) collect (pop rest)))
@@ -76,9 +86,11 @@
 (defmacro define-load-time-global (&rest args) `(defvar ,@args))
 
 ;;; (PCL proper's only)
-(defmacro sb-xc:define-method-combination (&whole form &rest args)
+(defmacro sb-xc:define-method-combination (&whole form &rest args &environment env)
   (declare (ignore args))
-  (sb-pcl::!host-load-record :method-combination form))
+  (if sb-pcl::*host-pcl-running*
+      (pcl-expansion form env)
+      (sb-pcl::!host-load-record :method-combination form)))
 
 (defmacro sb-xc:defconstant (&rest args)
   `(eval-when (:compile-toplevel :load-toplevel :execute)

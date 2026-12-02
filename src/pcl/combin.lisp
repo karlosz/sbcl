@@ -597,12 +597,6 @@
 ;;;; reason. This code must conform to the code in the file
 ;;;; defcombin.lisp, look there for more details.
 
-#+sb-xc-host ; host PCL's early version: the target's is the generic function
-(defun compute-effective-method (generic-function combin applicable-methods)
-  (standard-compute-effective-method generic-function
-                                     combin
-                                     applicable-methods))
-
 ;;; not INVALID-METHOD-ERROR as that would violate CLHS 11.1.2.1.1
 (define-condition invalid-method-program-error (program-error simple-condition)
   ())

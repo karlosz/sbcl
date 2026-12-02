@@ -170,31 +170,20 @@
 
 ;;;; Loading target sources into the host
 
-;;; PCL's macros of CLOS's names (SB-XC:DEFMACRO, boot.lisp's) are the host's:
-;;; the cross-compiler's
-(defun host-pcl-clos-macro (name)
-  (let ((expander (sb-int:info :function :macro-function name)))
-    (setf (cl:macro-function name) (lambda (form env) (funcall expander form env)))))
-;;; ... while host PCL runs PCL's DEFMETHODs, DEFGENERICs and
-;;; DEFINE-METHOD-COMBINATIONs: on the host otherwise they are host code's,
-;;; or queue PCL proper's (cross-early.lisp).
 ;;; FUNCTION's call as host PCL, not the cross-compiler (CROSS-COMPILING-P),
-;;; whenever host PCL runs: what the host compiles of it warns as host code,
-;;; not as the file's being cross-compiled, and the code host PCL makes has
-;;; its own gensyms (SB-XC:GENSYM)
+;;; whenever host PCL runs: its DEFMETHODs, DEFGENERICs and
+;;; DEFINE-METHOD-COMBINATIONs are PCL's (cross-early.lisp), what the host
+;;; compiles of it warns as host code, not as the file's being
+;;; cross-compiled, and the code host PCL makes has its own gensyms
+;;; (SB-XC:GENSYM)
 (defun call-as-host-pcl (function)
-  (let* ((names '(sb-xc:defmethod sb-xc:defgeneric sb-xc:define-method-combination))
-         (saved (mapcar #'cl:macro-function names))) ; (not SB-XC's)
-    (mapc #'host-pcl-clos-macro names)
-    (unwind-protect
-         (handler-bind ((warning #'muffle-warning))
-           (cl:with-compilation-unit (:override t) ; (the host's)
-             (let ((sb-xc:*features* (remove :sb-xc sb-xc:*features*))
-                   ;; (for the debugger: PCL's objects are circular)
-                   (*print-circle* t) (*print-length* 6) (*print-level* 3))
-               (funcall function))))
-      (loop for name in names for f in saved
-            do (setf (cl:macro-function name) f)))))
+  (handler-bind ((warning #'muffle-warning))
+    (cl:with-compilation-unit (:override t) ; (the host's)
+      (let ((*host-pcl-running* t)
+            (sb-xc:*features* (remove :sb-xc sb-xc:*features*))
+            ;; (for the debugger: PCL's objects are circular)
+            (*print-circle* t) (*print-length* 6) (*print-level* 3))
+        (funcall function)))))
 ;;; Inform the cross-compiler how to expand PCL's macros (and its
 ;;; WITH-SLOTS and WITH-ACCESSORS, of CLOS's names) using the host's until
 ;;; their files are themselves cross-compiled, as src/code/macros.lisp does

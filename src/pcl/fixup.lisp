@@ -217,11 +217,3 @@
 (in-package "SB-KERNEL")
 (defun slot-object-p (x) (typep x '(or structure-object standard-object condition)))
 
-#-sb-xc-host
-(flet ((set-predicate (classoid-name pred)
-         (let ((c (find-classoid classoid-name)))
-           (%instance-set c (get-dsd-index built-in-classoid predicate)
-                 pred))))
-  (set-predicate 't #'constantly-t)
-  (set-predicate 'random-class #'constantly-nil)
-  (set-predicate 'sb-pcl::slot-object #'slot-object-p))

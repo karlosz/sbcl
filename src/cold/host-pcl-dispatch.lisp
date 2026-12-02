@@ -185,15 +185,6 @@
   (map-dispatch-gfs #'make-dispatch-gf)
   (mapc #'eval forms))
 
-;;; Proxies by their classes (they are circular)
-(defun dispatch-printable (x &optional (depth 3))
-  (cond ((or (host-instance-p x) (host-funcallable-record x))
-         (list :a (dispatch-class-name-of x)))
-        ((and (consp x) (plusp depth))
-         (loop for y in x repeat 6 collect (dispatch-printable y (1- depth))))
-        ((consp x) :more)
-        (t x)))
-
 ;;;; PCL proper's definitions
 ;;;;
 ;;;; make-host-1 loads PCL proper's files, which defines its functions,
@@ -358,29 +349,10 @@
         (mapc #'fill-unbound-slots slotds)
         (add-slot-accessors class slotds)))))
 
-;;; Methods for the host only: FIND-METHOD-COMBINATION's answers for what
-;;; host PCL makes before defcombin.lisp's table of method combinations has
-;;; them: STANDARD, the meta-braid's (class-init.lisp).
-(defun host-only-methods ()
-  (dispatch-class 'generic-function)
-  ;; (:AROUND defcombin.lisp's, whose table has them once its toplevel
-  ;; forms have run)
-  (eval `(cl:defmethod ,(dispatch-symbol 'find-method-combination) :around
-             ((k0 ,(dispatch-symbol 'generic-function)) k1 k2 &rest args)
-           (declare (ignore k0 k1 k2))
-           (destructuring-bind (gf name options) args
-             (declare (ignore gf))
-             (or (and (next-method-p) (call-next-method))
-                 (and (null options)
-                      (string= name "STANDARD")
-                      *standard-method-combination*)
-                 (error "host PCL: no method combination ~S ~S" name options))))))
-
 ;;; PCL proper's definitions, RECORDS, as PCL's protocol makes them.  A
 ;;; DEFMETHOD is the dispatch layer's only: the method itself is made of what
 ;;; the cross-compiler notes of it (MAKE-METHODS), as any other's.
 (defun make-pcl-definitions (records)
-  (host-only-methods)
   (setq *host-pcl-ready* t)
   ;; until they are made: PCL's generic functions' names call the host's dispatch
   (map-dispatch-gfs
