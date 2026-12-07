@@ -118,7 +118,8 @@
     (character 'character)
     (simple-vector 'simple-vector)
     (simple-base-string 'simple-base-string)
-    (simple-string 'simple-character-string)
+    (simple-string #+sb-unicode 'simple-character-string
+                   #-sb-unicode 'simple-base-string) ; (as the target's strings dump)
     (hash-table 'hash-table)
     (simple-bit-vector 'simple-bit-vector)
     (vector 'vector)
