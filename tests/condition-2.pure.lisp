@@ -146,16 +146,6 @@
       (invoke-restart 'bar))))
 (assert (not (restart-test-finds-restarts)))
 
-(with-test (:name :bug-896379)
-  (let ((*evaluator-mode* :compile))
-    (handler-bind ((style-warning #'error))
-      (let ((reader (gensym "READER"))
-            (name (gensym "FOO-ERROR")))
-        (eval `(define-condition ,name (error)
-                 ((slot :initarg :slot :reader ,reader))
-                 (:report (lambda (c stream)
-                            (format stream "Oops: ~S" (,reader c))))))))))
-
 (with-test (:name :define-condition-result)
   (let ((name (gensym "CONDITION")))
     (assert

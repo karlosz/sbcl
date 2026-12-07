@@ -491,11 +491,6 @@
 (defstruct (condition-classoid (:include classoid)
                                 (:constructor !alloc-condition-classoid (%bits name))
                                 (:copier nil))
-  ;; report function or NIL
-  (report nil :type (or function null))
-  ;; class precedence list as a list of CLASS objects, with all
-  ;; non-CONDITION classes removed
-  (cpl () :type list)
   ;; list of CONDITION-SLOT structures for all of the effective class
   ;; slots of this class
   (class-slots nil :type list)

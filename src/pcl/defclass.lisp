@@ -85,7 +85,7 @@
      (%%compiler-defclass name readers writers slots))))
 
 ;;; Parts of DEFINE-CONDITION's expansion.  When cross-compiling, the host braid
-;;; makes the condition and only its report function is compiled.
+;;; makes the condition.
 (defun condition-initfunction (form)
   #-sb-xc-host `#'(lambda () ,form)
   #+sb-xc-host `(sb-pcl::pcl-compile '(lambda () ,form) :safe (lambda () ,form)))
@@ -97,18 +97,13 @@
     ;; is a lambda referring to condition slot accessors:
     ;; they're not proclaimed as functions before it has run if
     ;; we're under EVAL or loaded as source.
-    (%set-condition-report ',name ,report)))
+    ,(or report `(remove-condition-report ',name))))
 #+sb-xc-host
 (defun condition-definition-forms (name compile-time definition report)
-  (declare (ignore compile-time))
+  (declare (ignore name compile-time))
   (aver *top-level-form-p*)
-  ;; Genesis finds the report function by its name.
-  (let ((key (second report)))
-    `((eval-when (:compile-toplevel)
-        ,definition
-        (%set-condition-report
-         ',name ,(and report `(sb-pcl::make-host-function ',key nil #'error))))
-      ,@(and report (list (sb-pcl::declare-closure-template report key))))))
+  `((eval-when (:compile-toplevel) ,definition)
+    ,@(and report (list report))))
 
 (in-package "SB-PCL")
 
