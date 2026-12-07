@@ -83,20 +83,18 @@
    (logxor name-hash (if package-name (%sxhash-simple-string package-name) 0))))
 (defun symbol-hash (symbol)
   (let* ((name (symbol-name symbol))
-         (name-hash (calc-symbol-name-hash name (length name))))
-    #-64-bit name-hash
-    #+64-bit
-    (let ((package (sb-xc:symbol-package symbol))
-          (prng-byte sb-impl::symbol-hash-prng-byte))
-      (ash (logior (ash name-hash (+ (byte-size prng-byte) (byte-position prng-byte)))
-                   (mask-field prng-byte
-                               (symbol-hash-salt name-hash
-                                                 (and package (sb-xc:package-name package)))))
-           (- sb-vm::n-symbol-hash-discard-bits)))))
+         (name-hash (calc-symbol-name-hash name (length name)))
+         (package (sb-xc:symbol-package symbol))
+         (prng-byte sb-impl::symbol-hash-prng-byte)
+         (bits (logior (ash name-hash (+ (byte-size prng-byte) (byte-position prng-byte)))
+                       (mask-field prng-byte
+                                   (symbol-hash-salt name-hash
+                                                     (and package (sb-xc:package-name package)))))))
+    ;; as the SYMBOL-HASH vop reads them
+    #+64-bit (ash bits (- sb-vm::n-symbol-hash-discard-bits))
+    #-64-bit (ldb (byte sb-vm:n-positive-fixnum-bits 0) bits)))
 
-;;; This is also theoretically a slot-reader which for 32-bit is identical
-;;; to symbol-hash, or 64-bit is a zero-extending 4-byte load that grabs
-;;; only 32 bits.
+;;; Also a slot reader: the name hash, without the salt bits.
 (defun symbol-name-hash (symbol)
   (let ((name (symbol-name symbol)))
     (calc-symbol-name-hash name (length name))))
