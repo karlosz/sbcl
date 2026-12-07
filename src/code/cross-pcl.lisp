@@ -53,6 +53,12 @@
 (defun make-host-function (name values function)
   (host-function-closure (%make-host-function function name values)))
 (defun host-function-record (x) (and (functionp x) (values (gethash x *host-functions*))))
+;;; A bridge PCL function's name is the one SET-FUN-NAME gave it, not the host's.
+(defun sb-kernel:%fun-name (f)
+  (let ((record (host-function-record f)))
+    (if record
+        (host-function-fun-name record)
+        (nth-value 2 (function-lambda-expression f)))))
 (defun host-funcallable-record (x)
   (let ((record (host-function-record x))) (and (host-funcallable-p record) record)))
 (defun host-fin-record (x)

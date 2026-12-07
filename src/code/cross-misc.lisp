@@ -347,9 +347,6 @@
 
 (defun logically-readonlyize (x) x)
 
-;;; Mainly for the fasl loader
-(defun %fun-name (f) (nth-value 2 (function-lambda-expression f)))
-
 (defun %svset (vector index val) ; stemming from toplevel (SETF SVREF)
   (setf (aref vector index) val))
 (defun %puthash (key table val) ; stemming from toplevel (SETF GETHASH)
