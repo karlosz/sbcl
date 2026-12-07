@@ -370,6 +370,13 @@
            (t
             +layout-all-tagged+)))
   (defun %layout-bitmap (layout) (layout-bitmap layout))
+  ;; bridge PCL's
+  (defun set-layout-inherits (layout inherits structurep this-id)
+    (declare (ignore structurep this-id))
+    (setf (layout-inherits layout) inherits))
+  (defun %raw-instance-set/signed-word (layout index value) ; the bitmap
+    (declare (ignore index))
+    (setf (layout-%bitmap layout) value))
 ) ; end PROGN #+sb-xc-host
 
 (defun equalp-err (a b)

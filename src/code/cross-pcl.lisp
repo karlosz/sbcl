@@ -160,14 +160,6 @@
   (assert (host-instance-p instance))
   (setf (host-instance-slots instance) value))
 
-(defun sb-kernel::set-layout-inherits (layout inherits structurep this-id)
-  (declare (ignore structurep this-id)
-           (notinline (setf sb-kernel:layout-inherits)))
-  (setf (sb-kernel:layout-inherits layout) inherits))
-(defun sb-kernel:%raw-instance-set/signed-word (layout index value) ; the bitmap
-  (declare (ignore index) (notinline (setf sb-kernel::layout-%bitmap)))
-  (setf (sb-kernel::layout-%bitmap layout) value))
-
 ;;;; Target functions on the host
 
 ;;; The host is single-threaded here.  (More locks in cross-misc.lisp.)
