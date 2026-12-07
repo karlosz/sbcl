@@ -1269,7 +1269,7 @@ core and return a descriptor to it."
 #+linkage-space
 (progn
 (defvar *fname-table*
-  (make-array 6000 :initial-element 0 :fill-pointer 1 :adjustable nil))
+  (make-array 6000 :initial-element 0 :fill-pointer 1 :adjustable t))
 
 (defun coerce-to-cold-fname (fname)
   (cond ((symbolp fname) (cold-intern fname))
