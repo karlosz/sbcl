@@ -177,8 +177,9 @@
             (setf inner (make-weak-vector linkage-smallvec-elts :initial-element 0)
                   (svref map hi) inner))
           (setf (weak-vector-ref inner lo) fname)))
-      (unless (fdefn-fun fname) ; accepts symbol or fdefn
-        (fset fname 0))))
+      ;; undefined, or a function genesis couldn't link
+      (when (zerop (sap-ref-word *linkage-table* (ash i word-shift)))
+        (fset fname (or (fdefn-fun fname) 0))))) ; accepts symbol or fdefn
   #+ppc64
   (let ((from (fname-linkage-index '%coerce-callable-to-fun))
         (into (fname-linkage-index '%coerce-callable-for-call)))

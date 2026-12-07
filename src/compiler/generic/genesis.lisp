@@ -4184,7 +4184,12 @@ INDEX   LINK-ADDR       FNAME    FUNCTION  NAME
           for offset from sb-vm:n-word-bytes by sb-vm:n-word-bytes
           do (let* ((fname (the descriptor (aref table i)))
                     (fun (read-wordindexed fname sb-vm:fdefn-fun-slot)))
-               (unless (zerop (descriptor-bits fun))
+               ;; Those whose second word is their entry point; cold init
+               ;; links the rest (!INITIALIZE-LISP-LINKAGE-TABLE).
+               (when (and (not (zerop (descriptor-bits fun)))
+                          (or (= (descriptor-widetag fun) sb-vm:simple-fun-widetag)
+                              #+executable-funinstances
+                              (= (descriptor-widetag fun) sb-vm:funcallable-instance-widetag)))
                  (setf (bvref-word data offset)
                        (read-bits-wordindexed fun sb-vm:simple-fun-self-slot)))))
     (force-output core-file) ; not sure if this does anything
