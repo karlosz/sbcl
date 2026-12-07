@@ -1565,8 +1565,6 @@
       (eq gf #'slot-boundp-using-class)
       (eq gf #'slot-makunbound-using-class)))
 
-(define-load-time-global *initial-print-object-cache* nil)
-
 ;;; this is the normal function for computing the discriminating
 ;;; function of a standard-generic-function
 (defun standard-compute-discriminating-function (gf)
@@ -1600,16 +1598,17 @@
              ;; conditions for stack and heap exhaustion, and the
              ;; restarts offered by the debugger, work without consuming
              ;; many extra resources.  -- CSR, 2008-06-09
-             ((eq gf (locally (declare (optimize (safety 0))) #'print-object))
+             ;; (PRINT-OBJECT calls REPORT-CONDITION for conditions.)
+             ((member (generic-function-name gf) '(print-object sb-kernel::report-condition))
               (let ((nkeys (nth-value 3 (get-generic-fun-info gf))))
                 (cond ((/= nkeys 1)
                        ;; KLUDGE: someone has defined a method
                        ;; specialized on the second argument: punt.
-                       (setf *initial-print-object-cache* nil)
+                       (setf (plist-value gf 'initial-cache) nil)
                        (make-initial-dfun gf))
-                      (*initial-print-object-cache*
+                      ((plist-value gf 'initial-cache)
                        (multiple-value-bind (dfun cache info)
-                           (make-caching-dfun gf (copy-cache *initial-print-object-cache*))
+                           (make-caching-dfun gf (copy-cache (plist-value gf 'initial-cache)))
                          (set-dfun gf dfun cache info)))
                       ;; (only the target has all these methods)
                       #+sb-xc-host
@@ -1624,7 +1623,7 @@
                                         sb-kernel::heap-exhausted-error
                                         restart)))
                            ;; (a final dfun may have no cache)
-                           (setq *initial-print-object-cache* cache)
+                           (setf (plist-value gf 'initial-cache) cache)
                            (set-dfun gf dfun (and cache (copy-cache cache)) info))))))
              ((gf-precompute-dfun-and-emf-p (slot-value gf 'arg-info))
               (make-final-dfun gf))

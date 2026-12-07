@@ -958,6 +958,17 @@ there"))))
               ~:{  ~S with bits #x~X printed as ~A~%~}"
              oops))))
 
+;;; (A :REPORT defines a method, so these aren't pure tests.)
+(with-test (:name :bug-896379)
+  (let ((*evaluator-mode* :compile))
+    (handler-bind ((style-warning #'error))
+      (let ((reader (gensym "READER"))
+            (name (gensym "FOO-ERROR")))
+        (eval `(define-condition ,name (error)
+                 ((slot :initarg :slot :reader ,reader))
+                 (:report (lambda (c stream)
+                            (format stream "Oops: ~S" (,reader c))))))))))
+
 (with-test (:name (define-condition :report :redefinition))
   (let ((name (gensym "CONDITION")))
     (eval `(define-condition ,name (error) () (:report "Report")))
@@ -972,3 +983,19 @@ there"))))
 (with-test (:name (define-condition :report print-object))
   (assert (string= (princ-to-string (make-condition 'reported-condition)) "Report"))
   (assert (string= (prin1-to-string (make-condition 'reported-condition)) "Escaped")))
+
+;;; Adding a :REPORT method costs about what adding a PRINT-OBJECT method
+;;; does: it doesn't compute REPORT-CONDITION's methods for every condition.
+(with-test (:name (define-condition :report :dispatch))
+  (let ((count 0))
+    (sb-int:encapsulate 'sb-pcl::make-final-dfun-internal 'count
+                        (lambda (function gf &rest args)
+                          (when (eq (sb-mop:generic-function-name gf)
+                                    'sb-kernel::report-condition)
+                            (incf count))
+                          (apply function gf args)))
+    (unwind-protect
+         (dotimes (i 10)
+           (eval `(define-condition ,(gensym "CONDITION") (error) () (:report "Report"))))
+      (sb-int:unencapsulate 'sb-pcl::make-final-dfun-internal 'count))
+    (assert (< count 2))))

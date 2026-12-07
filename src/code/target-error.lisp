@@ -229,24 +229,15 @@ with that condition (or with no condition) will be returned."
   :dd-type structure)
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (let ((condition-class (find-classoid 'condition)))
-    (setf (condition-classoid-cpl condition-class)
-          (list condition-class))))
-
-(setf (condition-classoid-report (find-classoid 'condition))
-      (lambda (cond stream)
-        (format stream "Condition ~/sb-impl:print-type-specifier/ was signalled."
-                (type-of cond))))
-
-(eval-when (:compile-toplevel :load-toplevel :execute)
 
 (defun find-condition-layout (name parent-types)
   (let* ((cpl (remove-duplicates
                (reverse
                 (reduce #'append
                         (mapcar (lambda (x)
-                                  (condition-classoid-cpl
-                                   (find-classoid x)))
+                                  (remove-if-not #'condition-classoid-p
+                                                 (std-compute-class-precedence-list
+                                                  (find-classoid x))))
                                 parent-types)))))
          (cond-layout (info :type :compiler-layout 'condition))
          (olayout (info :type :compiler-layout name))
@@ -439,10 +430,6 @@ with that condition (or with no condition) will be returned."
 ;;;; DEFINE-CONDITION
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-(defun %set-condition-report (name report)
-  (setf (condition-classoid-report (find-classoid name))
-        report))
-
 (defun %%compiler-define-condition (name direct-supers layout readers writers)
   (declare (notinline find-classoid))
   (preinform-compiler-about-class-type name nil)
@@ -467,12 +454,7 @@ with that condition (or with no condition) will be returned."
           ((not (classoid-layout class))
            (register-layout layout)))
 
-    (setf (find-classoid name) class)
-
-    ;; Initialize CPL slot.
-    (setf (condition-classoid-cpl class)
-          (remove-if-not #'condition-classoid-p
-                         (std-compute-class-precedence-list class)))))
+    (setf (find-classoid name) class)))
 
 (defun %compiler-define-condition (name direct-supers layout readers writers)
   (call-with-defining-class
@@ -589,13 +571,10 @@ with that condition (or with no condition) will be returned."
           (:report
            (let ((arg (second option)))
              (setq report
-                   `#'(named-lambda (condition-report ,name) (condition stream)
-                        (declare (type condition condition)
-                                 (type stream stream))
-                        ,@(if (stringp arg)
-                              `((declare (ignore condition))
-                                (write-string ,arg stream))
-                              `((funcall #',arg condition stream)))))))
+                   `(defmethod report-condition ((condition ,name) stream)
+                      ,(if (stringp arg)
+                           `(write-string ,arg stream)
+                           `(funcall #',arg condition stream))))))
           (:default-initargs
            (doplist (initarg initform) (rest option)
              (push ``(,',initarg ,',initform ,,(condition-initfunction initform))
@@ -627,6 +606,20 @@ with that condition (or with no condition) will be returned."
          ;; (a call: EVAL would compile SETF's expansion)
          (funcall #'(setf documentation) ,documentation ',name 'type)
          ',name))))
+
+;;; DEFINE-CONDITION's :REPORT defines a method on this.  (ANSI says it
+;;; defines a PRINT-OBJECT method, but then a PRINT-OBJECT method on the
+;;; same class, like TYPE-ERROR's, would replace it.)
+(defgeneric report-condition (condition stream))
+(defmethod report-condition ((condition condition) stream)
+  (format stream "Condition ~/sb-impl:print-type-specifier/ was signalled."
+          (type-of condition)))
+;;; A redefinition without :REPORT inherits its report.
+(defun remove-condition-report (name)
+  (let ((method (find-method #'report-condition ()
+                             (list (find-class name) (find-class t)) nil)))
+    (when method
+      (remove-method #'report-condition method))))
 
 
 ;;;; various CONDITIONs specified by ANSI
@@ -2317,25 +2310,10 @@ you did not expect to see this message, please report it."
 
 ;;;; Condition reporting:
 
-;;; FIXME: ANSI's definition of DEFINE-CONDITION says
-;;;   Condition reporting is mediated through the PRINT-OBJECT method
-;;;   for the condition type in question, with *PRINT-ESCAPE* always
-;;;   being nil. Specifying (:REPORT REPORT-NAME) in the definition of
-;;;   a condition type C is equivalent to:
-;;;     (defmethod print-object ((x c) stream)
-;;;       (if *print-escape* (call-next-method) (report-name x stream)))
-;;; The current code doesn't seem to quite match that.
 (defmethod print-object ((object condition) stream)
-  (declare (notinline classoid-of)) ; to avoid can't inline warning. speed irrelevant here
   (cond
     ((not *print-escape*)
-     ;; KLUDGE: A comment from CMUCL here said
-     ;;   7/13/98 BUG? CPL is not sorted and results here depend on order of
-     ;;   superclasses in define-condition call!
-     (funcall (or (some #'condition-classoid-report
-                        (condition-classoid-cpl (classoid-of object)))
-                  (error "no REPORT? shouldn't happen!"))
-              object stream))
+     (report-condition object stream))
     ((and (typep object 'simple-condition)
           (slot-value object 'format-control))
      (print-unreadable-object (object stream :type t :identity t)
