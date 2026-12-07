@@ -2876,8 +2876,10 @@ Legal values for OFFSET are -4, -8, -12, ..."
                   closure
                   (logior (sb-vm::compute-object-header n-words sb-vm:closure-widetag)
                           (if namedp #x800000 0))) ; CLOSURE-EXTRA-DATA-INDICATOR
+                 ;; as objdef.lisp's CLOSURE-FUN: an address or the function
                  (write-wordindexed/raw closure sb-vm:closure-fun-slot
-                                        (cold-fun-entry-addr fun))
+                                        #+(or arm64 ppc64 x86 x86-64) (cold-fun-entry-addr fun)
+                                        #-(or arm64 ppc64 x86 x86-64) (descriptor-bits fun))
                  (loop for position across positions for i from sb-vm:closure-info-offset
                        do (write-wordindexed closure i (svref values position)))
                  (when namedp
