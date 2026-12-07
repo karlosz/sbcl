@@ -243,7 +243,7 @@
                (return-from adjoin-to collection))
              (let* ((old-size (length collection))
                     (new-size (ash (* old-size 3) -1)) ; scale up by 3/2
-                    (new (replace (make-array new-size) collection)))
+                    (new (replace (make-array new-size :initial-element 0) collection)))
                (setf (aref new old-size) method)
                new))))
     (let ((cell (specializer-method-holder specializer)))
