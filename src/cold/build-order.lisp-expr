@@ -603,6 +603,7 @@
  ("src/pcl/compiler-support" :not-host)
  ("src/pcl/defs" :not-host)
  ("src/pcl/wrapper" :not-host)
+ ("src/pcl/std-instance" :not-host)
  ("src/pcl/class-init" :not-host)
 
  ("src/code/cold-init" :not-host) ; needs (SETF EXTERN-ALIEN) macroexpansion
