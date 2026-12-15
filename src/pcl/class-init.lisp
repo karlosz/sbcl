@@ -88,43 +88,11 @@
             (error-no-implementation-function fin)))
     fin))
 
-(defun classify-slotds (slotds)
-  (let (instance-slots class-slots custom-slots bootp)
-    (dolist (slotd slotds)
-      (let ((alloc (cond ((consp slotd) ; bootstrap
-                          (setf bootp t)
-                          :instance)
-                         (t
-                          (slot-definition-allocation slotd)))))
-        (case alloc
-          (:instance
-           (push slotd instance-slots))
-          (:class
-           (push slotd class-slots))
-          (t
-           (push slotd custom-slots)))))
-    (values (if bootp
-                (nreverse instance-slots)
-                (when slotds
-                  (sort instance-slots #'< :key #'slot-definition-location)))
-            class-slots
-            custom-slots)))
 
 
 ;;;; BOOTSTRAP-META-BRAID
 ;;;;
 ;;;; This function builds the base metabraid from the early class definitions.
-
-(defmacro wrapper-info (x) `(sb-kernel::layout-%info ,x))
-(declaim (inline wrapper-slot-list))
-(defun wrapper-slot-list (wrapper)
-  (let ((info (wrapper-info wrapper)))
-    (if (listp info) info)))
-(defun (setf wrapper-slot-list) (newval wrapper)
-  ;; The current value must be a list, otherwise we'd clobber
-  ;; a defstruct-description.
-  (aver (listp (wrapper-info wrapper)))
-  (setf (wrapper-info wrapper) newval))
 
 (macrolet
     ((with-initial-classes-and-wrappers ((&rest classes) &body body)

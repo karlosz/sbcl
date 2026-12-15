@@ -89,10 +89,6 @@
     (dolist (reader readers) (do-reader-definition reader))
     (dolist (writer writers) (do-writer-definition writer))))
 
-(defun class-of (x)
-  (declare (explicit-check))
-  (wrapper-class (layout-of x)))
-
 (defun eval-form (form)
   (lambda () (eval form)))
 

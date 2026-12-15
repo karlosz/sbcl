@@ -1038,6 +1038,28 @@
                (slot-value class 'cpl-available-p) t)
          (%force-cache-flushes class))))
 
+(defun classify-slotds (slotds)
+  (let (instance-slots class-slots custom-slots bootp)
+    (dolist (slotd slotds)
+      (let ((alloc (cond ((consp slotd) ; bootstrap
+                          (setf bootp t)
+                          :instance)
+                         (t
+                          (slot-definition-allocation slotd)))))
+        (case alloc
+          (:instance
+           (push slotd instance-slots))
+          (:class
+           (push slotd class-slots))
+          (t
+           (push slotd custom-slots)))))
+    (values (if bootp
+                (nreverse instance-slots)
+                (when slotds
+                  (sort instance-slots #'< :key #'slot-definition-location)))
+            class-slots
+            custom-slots)))
+
 ;;; This is called from %UPDATE-SLOTS to check if slot layouts are compatible.
 ;;;
 ;;; In addition to slot locations (implicit in the ordering of the slots), we

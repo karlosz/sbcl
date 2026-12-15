@@ -29,6 +29,23 @@
 (defmacro wrapper-class (wrapper)
   `(classoid-pcl-class (layout-classoid ,wrapper)))
 
+(defun class-of (x)
+  (declare (explicit-check))
+  (wrapper-class (layout-of x)))
+
+;;;; wrappers' slot lists
+
+(defmacro wrapper-info (x) `(sb-kernel::layout-%info ,x))
+(declaim (inline wrapper-slot-list))
+(defun wrapper-slot-list (wrapper)
+  (let ((info (wrapper-info wrapper)))
+    (if (listp info) info)))
+(defun (setf wrapper-slot-list) (newval wrapper)
+  ;; The current value must be a list, otherwise we'd clobber
+  ;; a defstruct-description.
+  (aver (listp (wrapper-info wrapper)))
+  (setf (wrapper-info wrapper) newval))
+
 ;;; This is called in BRAID when we are making wrappers for classes
 ;;; whose slots are not initialized yet, and which may be built-in
 ;;; classes.
