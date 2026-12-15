@@ -1042,130 +1042,132 @@ bootstrapping.
               'specializer-type-specifier specializer)
   nil)
 
-(labels ((warn-parse (specializer &optional condition)
-           (style-warn
-            "~@<Cannot parse specializer ~S in ~S~@[: ~A~].~@:>"
-            specializer 'specializer-type-specifier condition))
-         (warn-find (condition name proto-generic-function proto-method)
-           (warn condition
-                 :format-control
-                 "~@<Cannot find type for specializer ~
-                  ~/sb-ext:print-symbol-with-prefix/ when executing ~S ~
-                  for a ~/sb-impl:print-type-specifier/ of a ~
-                  ~/sb-impl:print-type-specifier/.~@:>"
-                 :format-arguments
-                 (list name 'specializer-type-specifier
-                       (class-name (class-of proto-method))
-                       (class-name (class-of proto-generic-function)))))
-         (class-name-type-specifier (name proto-generic-function proto-method
-                                     &optional (class t))
-           (let ((kind (info :type :kind name)))
-             (case kind
-               (:primitive
-                (if class
-                    name
-                    (warn-find 'simple-warning
-                               name proto-generic-function proto-method)))
-               (:defined
-                ;; This can happen if NAME is a DEFTYPE.
-                (warn-find 'simple-warning
-                           name proto-generic-function proto-method))
-               ((:instance :forthcoming-defclass-type)
-                ;; CLOS classes are too expensive to check (as opposed
-                ;; to STRUCTURE-CLASS and SYSTEM-CLASS).
-                nil)
-               (t
-                ;; TODO proper warning condition?
-                (warn-find 'simple-style-warning
-                           name proto-generic-function proto-method)
-                nil)))))
+(defun warn-unparsable-specializer (specializer &optional condition)
+  (style-warn
+   "~@<Cannot parse specializer ~S in ~S~@[: ~A~].~@:>"
+   specializer 'specializer-type-specifier condition))
 
-  ;;; Non-parsed class specializers, i.e. class names
-  ;;;
-  ;;; Extended generic function classes with specializers which are
-  ;;; designated by symbols have to install their own methods
-  ;;; specialized on symbol to replace this logic.
+(defun warn-no-specializer-type (condition name proto-generic-function proto-method)
+  (warn condition
+        :format-control
+        "~@<Cannot find type for specializer ~
+         ~/sb-ext:print-symbol-with-prefix/ when executing ~S ~
+         for a ~/sb-impl:print-type-specifier/ of a ~
+         ~/sb-impl:print-type-specifier/.~@:>"
+        :format-arguments
+        (list name 'specializer-type-specifier
+              (class-name (class-of proto-method))
+              (class-name (class-of proto-generic-function)))))
 
-  (defun real-specializer-type-specifier/symbol
-      (proto-generic-function proto-method specializer)
-    (let ((specializer
-           (handler-case
-               ;; Usually tries to find the class named
-               ;; SPECIALIZER. Can do something different when there
-               ;; is a non-default method on
-               ;; PARSE-SPECIALIZER-USING-CLASS.
-               (parse-specializer-using-class
-                proto-generic-function specializer)
-             (class-not-found-error ()
-               ;; SPECIALIZER does not name a class, but maybe it is
-               ;; known to name a :forthcoming-defclass-type.
-               ;; CLASS-NAME-TYPE-SPECIFIER will emit the warning and
-               ;; return nil if not.
-               (class-name-type-specifier
-                specializer proto-generic-function proto-method nil))
-             (error (condition)
-               ;; This can only happen if there is an EQL-specialized
-               ;; method on PARSE-SPECIALIZER-USING-CLASS matching
-               ;; SPECIALIZER that signals an error.
-               (warn-parse specializer condition)
-               nil))))
-      (when specializer
-        (specializer-type-specifier
-         proto-generic-function proto-method specializer))))
+(defun class-name-type-specifier (name proto-generic-function proto-method
+                                  &optional (class t))
+  (let ((kind (info :type :kind name)))
+    (case kind
+      (:primitive
+       (if class
+           name
+           (warn-no-specializer-type 'simple-warning
+                                     name proto-generic-function proto-method)))
+      (:defined
+       ;; This can happen if NAME is a DEFTYPE.
+       (warn-no-specializer-type 'simple-warning
+                                 name proto-generic-function proto-method))
+      ((:instance :forthcoming-defclass-type)
+       ;; CLOS classes are too expensive to check (as opposed
+       ;; to STRUCTURE-CLASS and SYSTEM-CLASS).
+       nil)
+      (t
+       ;; TODO proper warning condition?
+       (warn-no-specializer-type 'simple-style-warning
+                                 name proto-generic-function proto-method)
+       nil))))
 
-  ;;; Non-parsed extended specializer with default syntax
-  ;;; i.e. (SPECIALIZER-KIND &rest SPECIFIC-SYNTAX)
+;;; Non-parsed class specializers, i.e. class names
+;;;
+;;; Extended generic function classes with specializers which are
+;;; designated by symbols have to install their own methods
+;;; specialized on symbol to replace this logic.
 
-  (defun real-specializer-type-specifier/t
-      (proto-generic-function proto-method specializer)
-    (let ((specializer
-           (handler-case
-               (parse-specializer-using-class
-                proto-generic-function specializer)
-             (error (condition)
-               ;; This can happen, for example, if SPECIALIZER does
-               ;; not designate any extended specializer or if it does
-               ;; but then does not conform to the respective extended
-               ;; specializer syntax.
-               (warn-parse specializer condition)
-               nil))))
-      (when specializer
-        (specializer-type-specifier
-         proto-generic-function proto-method specializer))))
+(defun real-specializer-type-specifier/symbol
+    (proto-generic-function proto-method specializer)
+  (let ((specializer
+          (handler-case
+              ;; Usually tries to find the class named
+              ;; SPECIALIZER. Can do something different when there
+              ;; is a non-default method on
+              ;; PARSE-SPECIALIZER-USING-CLASS.
+              (parse-specializer-using-class
+               proto-generic-function specializer)
+            (class-not-found-error ()
+              ;; SPECIALIZER does not name a class, but maybe it is
+              ;; known to name a :forthcoming-defclass-type.
+              ;; CLASS-NAME-TYPE-SPECIFIER will emit the warning and
+              ;; return nil if not.
+              (class-name-type-specifier
+               specializer proto-generic-function proto-method nil))
+            (error (condition)
+              ;; This can only happen if there is an EQL-specialized
+              ;; method on PARSE-SPECIALIZER-USING-CLASS matching
+              ;; SPECIALIZER that signals an error.
+              (warn-unparsable-specializer specializer condition)
+              nil))))
+    (when specializer
+      (specializer-type-specifier
+       proto-generic-function proto-method specializer))))
 
-  ;;; Parsed EQL and CLASS-EQ specializers
+;;; Non-parsed extended specializer with default syntax
+;;; i.e. (SPECIALIZER-KIND &rest SPECIFIC-SYNTAX)
 
-  (defun real-specializer-type-specifier/class-eq-specializer
-      (proto-generic-function proto-method specializer)
-    (specializer-type-specifier
-     proto-generic-function proto-method (specializer-class specializer)))
+(defun real-specializer-type-specifier/t
+    (proto-generic-function proto-method specializer)
+  (let ((specializer
+          (handler-case
+              (parse-specializer-using-class
+               proto-generic-function specializer)
+            (error (condition)
+              ;; This can happen, for example, if SPECIALIZER does
+              ;; not designate any extended specializer or if it does
+              ;; but then does not conform to the respective extended
+              ;; specializer syntax.
+              (warn-unparsable-specializer specializer condition)
+              nil))))
+    (when specializer
+      (specializer-type-specifier
+       proto-generic-function proto-method specializer))))
 
-  (defun real-specializer-type-specifier/eql-specializer
-      (proto-generic-function proto-method specializer)
-    (declare (ignore proto-generic-function proto-method))
-    `(eql ,(eql-specializer-object specializer)))
+;;; Parsed EQL and CLASS-EQ specializers
 
-  ;;; Parsed class specializers
+(defun real-specializer-type-specifier/class-eq-specializer
+    (proto-generic-function proto-method specializer)
+  (specializer-type-specifier
+   proto-generic-function proto-method (specializer-class specializer)))
 
-  (defun real-specializer-type-specifier/structure-class
-      (proto-generic-function proto-method specializer)
-    (declare (ignore proto-generic-function proto-method))
-    (class-name specializer))
+(defun real-specializer-type-specifier/eql-specializer
+    (proto-generic-function proto-method specializer)
+  (declare (ignore proto-generic-function proto-method))
+  `(eql ,(eql-specializer-object specializer)))
 
-  (defun real-specializer-type-specifier/system-class
-      (proto-generic-function proto-method specializer)
-    (declare (ignore proto-generic-function proto-method))
-    (class-name specializer))
+;;; Parsed class specializers
 
-  (defun real-specializer-type-specifier/class
-      (proto-generic-function proto-method specializer)
-    (let ((name (class-name specializer)))
-      ;; Make sure SPECIALIZER has a proper class name and that name
-      ;; designates the class SPECIALIZER in the global environment.
-      (when (and (typep name '(and symbol (not null)))
-                 (eq specializer (find-class name nil)))
-        (class-name-type-specifier
-         name proto-generic-function proto-method)))))
+(defun real-specializer-type-specifier/structure-class
+    (proto-generic-function proto-method specializer)
+  (declare (ignore proto-generic-function proto-method))
+  (class-name specializer))
+
+(defun real-specializer-type-specifier/system-class
+    (proto-generic-function proto-method specializer)
+  (declare (ignore proto-generic-function proto-method))
+  (class-name specializer))
+
+(defun real-specializer-type-specifier/class
+    (proto-generic-function proto-method specializer)
+  (let ((name (class-name specializer)))
+    ;; Make sure SPECIALIZER has a proper class name and that name
+    ;; designates the class SPECIALIZER in the global environment.
+    (when (and (typep name '(and symbol (not null)))
+               (eq specializer (find-class name nil)))
+      (class-name-type-specifier
+       name proto-generic-function proto-method))))
 
 (defun real-specializer-type-specifier
     (proto-generic-function proto-method specializer)
@@ -2442,75 +2444,77 @@ bootstrapping.
           (info :function :where-from fun-name) :defined-method)
     fun-name))
 
-(labels ((resolve-class (context class-or-name environment)
-           (cond ((symbolp class-or-name)
-                  (find-class class-or-name t environment))
-                 ((classp class-or-name)
-                  class-or-name)
-                 (t
-                  (error "~@<The ~A (~S) was neither a class nor a ~
-                          symbol that names a class.~@:>"
-                         context class-or-name))))
-         (resolve-and-finalize-class (class-or-name environment)
-           (let ((class (resolve-class ":GENERIC-FUNCTION-CLASS argument"
-                                       class-or-name environment)))
-             (if (class-has-a-forward-referenced-superclass-p class)
-                 ;; FIXME: reference MOP documentation -- this is an
-                 ;; additional requirement on our users
-                 (error "~@<The generic function class ~A is not ~
-                         finalizeable~@:>"
-                        class)
-                 (ensure-class-finalized class))))
-         (normalize-options (&rest options &key
-                                   environment
-                                   (lambda-list nil lambda-list-p)
-                                   (generic-function-class 'standard-generic-function)
-                                   &allow-other-keys)
-           (let ((class (resolve-and-finalize-class
-                         generic-function-class environment)))
-             (collect ((initargs))
-               (doplist (key value) options
-                 (case key
-                   ((:environment :generic-function-class))
-                   (:method-combination
-                    (initargs
-                     key
-                     (etypecase value
-                       (cons
-                        (destructuring-bind (type . options) value
-                          (find-method-combination
-                           (class-prototype class) type options)))
-                       (method-combination
-                        value))))
-                   (:method-class
-                    (initargs key (resolve-class ":METHOD-CLASS argument"
-                                                 value environment)))
-                   (t
-                    (initargs key value))))
-               (values class lambda-list lambda-list-p (initargs))))))
+(defun resolve-gf-option-class (context class-or-name environment)
+  (cond ((symbolp class-or-name)
+         (find-class class-or-name t environment))
+        ((classp class-or-name)
+         class-or-name)
+        (t
+         (error "~@<The ~A (~S) was neither a class nor a ~
+                 symbol that names a class.~@:>"
+                context class-or-name))))
 
-  (defun real-ensure-gf-using-class--generic-function
-      (existing fun-name &rest options &key &allow-other-keys)
-    (multiple-value-bind
-          (generic-function-class lambda-list lambda-list-p initargs)
-        (apply #'normalize-options options)
-      (unless (eq (class-of existing) generic-function-class)
-        (change-class existing generic-function-class))
-      (prog1
-          (apply #'reinitialize-instance existing initargs)
-        (note-gf-signature fun-name lambda-list-p lambda-list))))
+(defun resolve-and-finalize-gf-class (class-or-name environment)
+  (let ((class (resolve-gf-option-class ":GENERIC-FUNCTION-CLASS argument"
+                                        class-or-name environment)))
+    (if (class-has-a-forward-referenced-superclass-p class)
+        ;; FIXME: reference MOP documentation -- this is an
+        ;; additional requirement on our users
+        (error "~@<The generic function class ~A is not ~
+                finalizeable~@:>"
+               class)
+        (ensure-class-finalized class))))
 
-  (defun real-ensure-gf-using-class--null
-      (existing fun-name &rest options &key &allow-other-keys)
-    (declare (ignore existing))
-    (multiple-value-bind
-          (generic-function-class lambda-list lambda-list-p initargs)
-        (apply #'normalize-options options)
-      (prog1
-          (setf (fdefinition fun-name)
-                (apply #'make-instance generic-function-class
-                       :name fun-name initargs))
-        (note-gf-signature fun-name lambda-list-p lambda-list)))))
+(defun normalize-gf-options (&rest options &key
+                             environment
+                             (lambda-list nil lambda-list-p)
+                             (generic-function-class 'standard-generic-function)
+                             &allow-other-keys)
+  (let ((class (resolve-and-finalize-gf-class
+                generic-function-class environment)))
+    (collect ((initargs))
+      (doplist (key value) options
+        (case key
+          ((:environment :generic-function-class))
+          (:method-combination
+           (initargs
+            key
+            (etypecase value
+              (cons
+               (destructuring-bind (type . options) value
+                 (find-method-combination
+                  (class-prototype class) type options)))
+              (method-combination
+               value))))
+          (:method-class
+           (initargs key (resolve-gf-option-class ":METHOD-CLASS argument"
+                                                  value environment)))
+          (t
+           (initargs key value))))
+      (values class lambda-list lambda-list-p (initargs)))))
+
+(defun real-ensure-gf-using-class--generic-function
+    (existing fun-name &rest options &key &allow-other-keys)
+  (multiple-value-bind
+        (generic-function-class lambda-list lambda-list-p initargs)
+      (apply #'normalize-gf-options options)
+    (unless (eq (class-of existing) generic-function-class)
+      (change-class existing generic-function-class))
+    (prog1
+        (apply #'reinitialize-instance existing initargs)
+      (note-gf-signature fun-name lambda-list-p lambda-list))))
+
+(defun real-ensure-gf-using-class--null
+    (existing fun-name &rest options &key &allow-other-keys)
+  (declare (ignore existing))
+  (multiple-value-bind
+        (generic-function-class lambda-list lambda-list-p initargs)
+      (apply #'normalize-gf-options options)
+    (prog1
+        (setf (fdefinition fun-name)
+              (apply #'make-instance generic-function-class
+                     :name fun-name initargs))
+      (note-gf-signature fun-name lambda-list-p lambda-list))))
 
 (defun safe-gf-arg-info (generic-function)
   (if (eq (class-of generic-function) *the-class-standard-generic-function*)
@@ -2885,48 +2889,48 @@ bootstrapping.
         (t
          form)))
 
-(flet ((maybe-rebinding (instance-var instance-form)
-         (let ((instance (extract-the instance-form)))
-           (when (symbolp instance)
-             `((declare (%variable-rebinding ,instance-var ,instance)))))))
+(defun maybe-rebinding (instance-var instance-form)
+  (let ((instance (extract-the instance-form)))
+    (when (symbolp instance)
+      `((declare (%variable-rebinding ,instance-var ,instance))))))
 
-  (defmacro with-slots (slots instance &body body)
-    (let ((in (gensym)))
-      `(let ((,in ,instance))
-         (declare (ignorable ,in))
-         ,@(maybe-rebinding in instance)
-         (symbol-macrolet
-             ,(mapcar (lambda (slot-entry)
-                        (with-current-source-form (slot-entry slots)
-                          (unless (typep slot-entry
-                                         '(or symbol
-                                           (cons symbol (cons symbol null))))
-                            (error "Malformed slot entry: ~s, should be ~
-                                  either a symbol or (variable-name ~
-                                  slot-name)"
-                                   slot-entry))
-                          (destructuring-bind
-                                (var-name &optional (slot-name var-name))
-                              (ensure-list slot-entry)
-                            `(,var-name
-                              (slot-value ,in ',slot-name)))))
-                      slots)
-           ,@body))))
+(defmacro with-slots (slots instance &body body)
+  (let ((in (gensym)))
+    `(let ((,in ,instance))
+       (declare (ignorable ,in))
+       ,@(maybe-rebinding in instance)
+       (symbol-macrolet
+           ,(mapcar (lambda (slot-entry)
+                      (with-current-source-form (slot-entry slots)
+                        (unless (typep slot-entry
+                                       '(or symbol
+                                         (cons symbol (cons symbol null))))
+                          (error "Malformed slot entry: ~s, should be ~
+                                either a symbol or (variable-name ~
+                                slot-name)"
+                                 slot-entry))
+                        (destructuring-bind
+                              (var-name &optional (slot-name var-name))
+                            (ensure-list slot-entry)
+                          `(,var-name
+                            (slot-value ,in ',slot-name)))))
+                    slots)
+         ,@body))))
 
-  (defmacro with-accessors (slots instance &body body)
-    (let ((in (gensym)))
-      `(let ((,in ,instance))
-         (declare (ignorable ,in))
-         ,@(maybe-rebinding in instance)
-         (symbol-macrolet
-             ,(mapcar (lambda (slot-entry)
-                        (with-current-source-form (slot-entry slots)
-                          (unless (proper-list-of-length-p slot-entry 2)
-                            (error "Malformed slot entry: ~s, should ~
-                                  be (variable-name accessor-name)"
-                                   slot-entry))
-                          (destructuring-bind (var-name accessor-name)
-                              slot-entry
-                            `(,var-name (,accessor-name ,in)))))
-                      slots)
-           ,@body)))))
+(defmacro with-accessors (slots instance &body body)
+  (let ((in (gensym)))
+    `(let ((,in ,instance))
+       (declare (ignorable ,in))
+       ,@(maybe-rebinding in instance)
+       (symbol-macrolet
+           ,(mapcar (lambda (slot-entry)
+                      (with-current-source-form (slot-entry slots)
+                        (unless (proper-list-of-length-p slot-entry 2)
+                          (error "Malformed slot entry: ~s, should ~
+                                be (variable-name accessor-name)"
+                                 slot-entry))
+                        (destructuring-bind (var-name accessor-name)
+                            slot-entry
+                          `(,var-name (,accessor-name ,in)))))
+                    slots)
+         ,@body))))

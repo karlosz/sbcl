@@ -364,125 +364,125 @@
         class-or-name
         (find-class class-or-name nil))))
 
-(flet ((make-initargs (slot-name kind method-function)
-         (let ((initargs (copy-tree method-function))
-               (slot-names (list slot-name)))
-           (setf (getf (getf initargs 'plist) :slot-name-lists)
-                 (ecase kind
-                   ((:reader :boundp :makunbound) (list slot-names))
-                   (:writer (list '() slot-names))))
-           initargs)))
+(defun make-initargs (slot-name kind method-function)
+  (let ((initargs (copy-tree method-function))
+        (slot-names (list slot-name)))
+    (setf (getf (getf initargs 'plist) :slot-name-lists)
+          (ecase kind
+            ((:reader :boundp :makunbound) (list slot-names))
+            (:writer (list '() slot-names))))
+    initargs))
 
-  (defun make-std-reader-method-function (class-or-name slot-name)
-    (let ((class (maybe-class class-or-name)))
-      (make-initargs
-       slot-name :reader
-       (ecase (slot-access-strategy class slot-name 'reader t)
-         (:standard
-          (make-method-function
-           (lambda (instance)
-             (pv-binding1 ((sb-impl::unreachable)
-                           (instance) (instance-slots))
-               (instance-read-standard
-                .pv. instance-slots 0
-                (slot-value instance slot-name))))))
-         ((:custom :accessor)
-          (make-method-function
-           (lambda (instance)
-             (pv-binding1 ((sb-impl::unreachable)
-                           (instance) nil)
-               (instance-read-custom .pv. 0 instance)))))))))
-
-  (defun make-std-writer-method-function (class-or-name slot-name)
-    (let ((class (maybe-class class-or-name)))
-      (make-initargs
-       slot-name :writer
-       (ecase (slot-access-strategy class slot-name 'writer t)
-         (:standard
-          (macrolet ((writer-method-function (safe)
-                       `(make-method-function
-                         (lambda (nv instance)
-                           (pv-binding1 ((sb-impl::unreachable)
-                                         (instance) (instance-slots))
-                             (instance-write-standard
-                              .pv. instance-slots 0 nv
-                              (setf (slot-value instance slot-name)
-                                    .good-new-value.)
-                              ,@(when safe '(nil t))))))))
-            (if (and class (safe-p class))
-                (writer-method-function t)
-                (writer-method-function nil))))
-         ((:custom :accessor)
-          (make-method-function
-           (lambda (nv instance)
-             (pv-binding1 ((sb-impl::unreachable)
-                           (instance) nil)
-               (instance-write-custom .pv. 0 instance nv)))))))))
-
-  (defun make-std-boundp-method-function (class-or-name slot-name)
-    (let ((class (maybe-class class-or-name)))
-      (make-initargs
-       slot-name :boundp
-       (ecase (slot-access-strategy class slot-name 'boundp t)
-         (:standard
-          (make-method-function
-           (lambda (instance)
-             (pv-binding1 ((sb-impl::unreachable)
-                           (instance) (instance-slots))
-               (instance-boundp-standard
-                .pv. instance-slots 0
-                (slot-boundp instance slot-name))))))
-         ((:custom :accessor)
-          (make-method-function
-           (lambda (instance)
-             (pv-binding1 ((sb-impl::unreachable)
-                           (instance) nil)
-               (instance-boundp-custom .pv. 0 instance)))))))))
-
-  (defun make-std-makunbound-method-function (class-or-name slot-name)
-    (let ((class (maybe-class class-or-name)))
-      (make-initargs
-       slot-name :makunbound
-       (ecase (slot-access-strategy class slot-name 'makunbound t)
-         (:standard
-          (make-method-function
-           (lambda (instance)
-             (pv-binding1 ((sb-impl::unreachable)
-                           (instance) (instance-slots))
-                          (instance-makunbound-standard
-                           .pv. instance-slots 0 instance
-                           (slot-makunbound instance slot-name))))))
-         ((:custom :accessor)
-          (make-method-function
-           (lambda (instance)
-             (pv-binding1 ((sb-impl::unreachable)
-                           (instance) nil)
-               (instance-makunbound-custom .pv. 0 instance)))))))))
-
-  (defun make-fallback-reader-method-function (slot-name)
+(defun make-std-reader-method-function (class-or-name slot-name)
+  (let ((class (maybe-class class-or-name)))
     (make-initargs
      slot-name :reader
-     (make-method-function
-      (lambda (instance)
-        (slot-value instance slot-name)))))
+   (ecase (slot-access-strategy class slot-name 'reader t)
+     (:standard
+      (make-method-function
+       (lambda (instance)
+         (pv-binding1 ((sb-impl::unreachable)
+                       (instance) (instance-slots))
+           (instance-read-standard
+            .pv. instance-slots 0
+              (slot-value instance slot-name))))))
+     ((:custom :accessor)
+      (make-method-function
+       (lambda (instance)
+         (pv-binding1 ((sb-impl::unreachable)
+                       (instance) nil)
+             (instance-read-custom .pv. 0 instance)))))))))
 
-  (defun make-fallback-writer-method-function (slot-name)
+(defun make-std-writer-method-function (class-or-name slot-name)
+  (let ((class (maybe-class class-or-name)))
     (make-initargs
      slot-name :writer
-     (make-method-function
-      (lambda (nv instance)
-        (setf (slot-value instance slot-name) nv)))))
+   (ecase (slot-access-strategy class slot-name 'writer t)
+     (:standard
+      (macrolet ((writer-method-function (safe)
+                   `(make-method-function
+                     (lambda (nv instance)
+                       (pv-binding1 ((sb-impl::unreachable)
+                                     (instance) (instance-slots))
+                         (instance-write-standard
+                          .pv. instance-slots 0 nv
+                          (setf (slot-value instance slot-name)
+                                .good-new-value.)
+                            ,@(when safe '(nil t))))))))
+          (if (and class (safe-p class))
+            (writer-method-function t)
+            (writer-method-function nil))))
+     ((:custom :accessor)
+      (make-method-function
+       (lambda (nv instance)
+         (pv-binding1 ((sb-impl::unreachable)
+                       (instance) nil)
+             (instance-write-custom .pv. 0 instance nv)))))))))
 
-  (defun make-fallback-boundp-method-function (slot-name)
+(defun make-std-boundp-method-function (class-or-name slot-name)
+  (let ((class (maybe-class class-or-name)))
     (make-initargs
      slot-name :boundp
-     (make-method-function
-      (lambda (instance)
-        (slot-boundp instance slot-name)))))
+   (ecase (slot-access-strategy class slot-name 'boundp t)
+     (:standard
+      (make-method-function
+       (lambda (instance)
+         (pv-binding1 ((sb-impl::unreachable)
+                       (instance) (instance-slots))
+           (instance-boundp-standard
+            .pv. instance-slots 0
+              (slot-boundp instance slot-name))))))
+     ((:custom :accessor)
+      (make-method-function
+       (lambda (instance)
+         (pv-binding1 ((sb-impl::unreachable)
+                       (instance) nil)
+             (instance-boundp-custom .pv. 0 instance)))))))))
 
-  (defun make-fallback-makunbound-method-function (slot-name)
+(defun make-std-makunbound-method-function (class-or-name slot-name)
+  (let ((class (maybe-class class-or-name)))
     (make-initargs
      slot-name :makunbound
-     (make-method-function
-      (lambda (instance)
-        (slot-makunbound instance slot-name))))))
+   (ecase (slot-access-strategy class slot-name 'makunbound t)
+     (:standard
+      (make-method-function
+       (lambda (instance)
+         (pv-binding1 ((sb-impl::unreachable)
+                       (instance) (instance-slots))
+                      (instance-makunbound-standard
+                       .pv. instance-slots 0 instance
+                         (slot-makunbound instance slot-name))))))
+     ((:custom :accessor)
+      (make-method-function
+       (lambda (instance)
+         (pv-binding1 ((sb-impl::unreachable)
+                       (instance) nil)
+             (instance-makunbound-custom .pv. 0 instance)))))))))
+
+(defun make-fallback-reader-method-function (slot-name)
+  (make-initargs
+   slot-name :reader
+   (make-method-function
+    (lambda (instance)
+      (slot-value instance slot-name)))))
+
+(defun make-fallback-writer-method-function (slot-name)
+  (make-initargs
+   slot-name :writer
+   (make-method-function
+    (lambda (nv instance)
+      (setf (slot-value instance slot-name) nv)))))
+
+(defun make-fallback-boundp-method-function (slot-name)
+  (make-initargs
+   slot-name :boundp
+   (make-method-function
+    (lambda (instance)
+      (slot-boundp instance slot-name)))))
+
+(defun make-fallback-makunbound-method-function (slot-name)
+  (make-initargs
+   slot-name :makunbound
+   (make-method-function
+    (lambda (instance)
+      (slot-makunbound instance slot-name)))))
