@@ -120,6 +120,12 @@
     (when list
       (format t "~&cross-compiler SXHASH tests passed: ~D cases~%" (length list)))))
 
+;;; This exists only to show that the cross-compiler can constant-fold
+;;; a constant index into a literal array without crashing.
+(defun !test-svref-folding ()
+  (let ((z #(42 test)))
+    (if (< (svref z 0) 100) t nil)))
+
 ;;; called when a cold system starts up
 (defun !cold-init ()
   "Give the world a shove and hope it spins."

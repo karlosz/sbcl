@@ -183,9 +183,6 @@
 ;;; from pcl
 (defsetf slot-value sb-pcl::set-slot-value)
 
-;;; from sxhash.lisp
-(define-modify-macro mixf (y) mix)
-
 ;;;; Long form DEFSETF macros:
 
 ;; CLHS Notes on DEFSETF say that: "A setf of a call on access-fn also evaluates

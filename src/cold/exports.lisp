@@ -2436,6 +2436,7 @@ is a good idea, but see SB-SYS re. blurring of boundaries.")
 
 (defpackage "SB-SEQUENCE"
   (:documentation "public: this might eventually be submitted as a \\CDR")
+  (:nicknames "SEQUENCE")
   (:use)
   (:export "PROTOCOL-UNIMPLEMENTED"
            "PROTOCOL-UNIMPLEMENTED-OPERATION"
