@@ -957,3 +957,18 @@ there"))))
       (error "Subnormals not printed shortest or not reading back:~%~
               ~:{  ~S with bits #x~X printed as ~A~%~}"
              oops))))
+
+(with-test (:name (define-condition :report :redefinition))
+  (let ((name (gensym "CONDITION")))
+    (eval `(define-condition ,name (error) () (:report "Report")))
+    (assert (string= (princ-to-string (make-condition name)) "Report"))
+    (eval `(define-condition ,name (error) ()))
+    (assert (search "was signalled" (princ-to-string (make-condition name))))))
+
+;;; A PRINT-OBJECT method on a condition class doesn't replace its :REPORT.
+(define-condition reported-condition (error) () (:report "Report"))
+(defmethod print-object ((condition reported-condition) stream)
+  (if *print-escape* (write-string "Escaped" stream) (call-next-method)))
+(with-test (:name (define-condition :report print-object))
+  (assert (string= (princ-to-string (make-condition 'reported-condition)) "Report"))
+  (assert (string= (prin1-to-string (make-condition 'reported-condition)) "Escaped")))

@@ -63,6 +63,14 @@
 (with-test (:name (type-of (setf class-name)))
   (assert (typep #'(setf class-name) 'generic-function)))
 
+(with-test (:name (class-name :unsafely-flushable))
+  (assert (not (ctu:find-named-callees
+                (checked-compile '(lambda (x)
+                                   (declare (optimize (safety 0)))
+                                   (class-name x)
+                                   1))
+                :name 'class-name))))
+
 ;;; CLHS 1.4.4.5.  We could test for this by defining methods
 ;;; (i.e. portably) but it's much easier using the MOP and
 ;;; MAP-ALL-CLASSES.
@@ -152,3 +160,31 @@
    `(lambda (x)
       (find-class x))
    (('(t)) (condition 'sb-kernel::illegal-class-name-error))))
+
+;;; The prototypes PCL gives the system classes (T has none)
+(with-test (:name :system-class-prototypes)
+  (assert (not (slot-boundp (find-class 't) 'sb-pcl::prototype)))
+  (assert (typep (sb-mop:class-prototype (find-class 'sequence)) 'sequence))
+  (sb-pcl::map-all-classes
+   (lambda (c)
+     (when (and (typep c 'sb-pcl::system-class) (slot-boundp c 'sb-pcl::prototype))
+       (assert (typep (slot-value c 'sb-pcl::prototype) c))))))
+
+;;; Where PCL's definitions are, as on any Lisp: classes, generic
+;;; functions, and the accessor methods of the classes' slots
+(with-test (:name :pcl-definition-sources)
+  (flet ((file (x)
+           (sb-c:definition-source-location-namestring (sb-pcl::definition-source x))))
+    (assert (search "DEFS.LISP" (file (find-class 'standard-class))))
+    (assert (search "DEFS.LISP" (file (find-method #'sb-mop:class-slots ()
+                                                   (list (find-class 'sb-pcl::slot-class))))))
+    (assert (search "GENERIC-FUNCTIONS.LISP" (file #'add-method)))
+    (assert (search "PRINT-OBJECT.LISP" (file #'print-object)))
+    (assert (search "GRAY-STREAMS-CLASS.LISP" (file (find-class 'sb-gray:fundamental-stream))))))
+
+;;; A system method's function knows its method, for NO-NEXT-METHOD.
+(with-test (:name :no-next-method-of-system-method)
+  (let ((method (find-method #'documentation '(:around)
+                             (list (find-class t) (find-class t)))))
+    (assert-error (funcall (sb-mop:method-function method) '(car function) nil)
+                  sb-pcl::no-next-method-error)))

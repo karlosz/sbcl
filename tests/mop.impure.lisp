@@ -463,6 +463,48 @@
             ((a :initarg :a))))
     (assert (null (sb-mop:generic-function-methods #'condition-reinit-a)))))
 
+;;; Code compiled before a generic function has a user's method doesn't
+;;; rely on what DEFKNOWN says of the function: not its type, nor that it
+;;; needn't be called for its effect.
+(defvar *not-a-stream-calls* nil)
+(defclass not-a-stream () ())
+(with-test (:name (:defknown generic-function))
+  (let ((value (checked-compile
+                '(lambda (x) (typep (input-stream-p x) 'boolean))))
+        (effect (checked-compile '(lambda (x) (input-stream-p x) nil)))
+        (x (make-instance 'not-a-stream)))
+    ;; Nor do the methods clobber a type.
+    (handler-bind ((warning #'error))
+      (eval '(defmethod input-stream-p ((x not-a-stream))
+              (push x *not-a-stream-calls*)
+              42))
+      (eval '(defmethod close ((x not-a-stream) &key abort)
+              (declare (ignore abort))
+              x)))
+    (assert (not (funcall value x)))
+    (setf *not-a-stream-calls* nil)
+    (funcall effect x)
+    (assert (equal *not-a-stream-calls* (list x)))))
+
+;;; PCL's own accessor methods are documented as a user's are.
+(with-test (:name (:system-class :accessor-documentation))
+  (assert (equal (documentation (find-method #'class-name nil (list (find-class 'class))) t)
+                 "automatically generated reader method")))
+
+;;; A backtrace names the function that reads a structure's slot.
+(defstruct (struct-unbound-slot (:constructor make-struct-unbound-slot (&aux slot)))
+  slot)
+(with-test (:name (sb-mop:slot-value-using-class structure-class :backtrace))
+  (let* ((class (find-class 'struct-unbound-slot))
+         (slotd (find 'slot (sb-mop:class-slots class) :key #'sb-mop:slot-definition-name))
+         (frames (block nil
+                   (handler-bind ((unbound-slot
+                                    (lambda (c)
+                                      (declare (ignore c))
+                                      (return (mapcar #'car (sb-debug:list-backtrace))))))
+                     (sb-mop:slot-value-using-class class (make-struct-unbound-slot) slotd)))))
+    (assert (member 'sb-pcl::checking-slot-value frames))))
+
 ;;; detection of multiple class options in defclass, reported by Bruno Haible
 (defclass option-class (standard-class)
   ((option :accessor cl-option :initarg :my-option)))
@@ -818,3 +860,47 @@
         (*uifdc-called* nil))
     (change-class i 'chgclass-dx-test-fin-2)
     (assert *uifdc-called*)))
+
+;;; The system's DEFGENERICs order their :METHODs as everyone else's do.
+(defgeneric emptyp-like (sequence)
+  (:method ((s list)) (null s))
+  (:method ((s vector)) (zerop (length s)))
+  (:method ((s sequence)) (zerop (length s))))
+(with-test (:name (defgeneric :method :order))
+  (flet ((specializers (gf)
+           (mapcar (lambda (method)
+                     (mapcar #'class-name (sb-mop:method-specializers method)))
+                   (sb-mop:generic-function-methods gf))))
+    (assert (equal (specializers #'sequence:emptyp)
+                   (specializers #'emptyp-like)))))
+
+;;; An effective slot's initargs are the UNION of its direct slots'.
+(defclass union-initargs-a () ((s :initarg :a1 :initarg :a2)))
+(defclass union-initargs-b (union-initargs-a) ((s :initarg :b1)))
+(with-test (:name (:effective-slot-definition :initargs union))
+  (flet ((initargs (class)
+           (sb-mop:slot-definition-initargs
+            (first (sb-mop:class-direct-slots (find-class class))))))
+    (sb-mop:finalize-inheritance (find-class 'union-initargs-b))
+    (assert (equal (sb-mop:slot-definition-initargs
+                    (first (sb-mop:class-slots (find-class 'union-initargs-b))))
+                   (union (initargs 'union-initargs-a)
+                          (union (initargs 'union-initargs-b) nil))))))
+
+;;; A condition's readers and writers call their argument CONDITION.
+(define-condition lambda-list-condition ()
+  ((a :reader lambda-list-condition-a :writer set-lambda-list-condition-a)))
+(with-test (:name (define-condition :reader :lambda-list))
+  (flet ((lambda-list-p (name lambda-list)
+           (search (format nil "Lambda-list: ~A" lambda-list)
+                   (with-output-to-string (s) (describe name s)))))
+    (assert (lambda-list-p 'type-error-datum "(CONDITION)"))
+    (assert (lambda-list-p 'lambda-list-condition-a "(CONDITION)"))
+    (assert (lambda-list-p 'set-lambda-list-condition-a "(NEW-VALUE CONDITION)"))))
+
+;;; ENSURE-GENERIC-FUNCTION-USING-CLASS's methods take the keys they use.
+(with-test (:name (sb-mop:ensure-generic-function-using-class function-keywords))
+  (dolist (method (sb-mop:generic-function-methods
+                   #'sb-mop:ensure-generic-function-using-class))
+    (assert (subsetp '(:generic-function-class :environment)
+                     (function-keywords method)))))

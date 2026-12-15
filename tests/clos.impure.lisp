@@ -2815,6 +2815,7 @@
                                (sb-ext:weak-pointer-value *removing-a-class*))
 
 (with-test (:name :removing-a-class :fails-on :permgen)
+  (sb-sys:scrub-control-stack)
   (sb-ext:gc :full t)
   (assert (not (sb-ext:weak-pointer-value *removing-a-class*))))
 

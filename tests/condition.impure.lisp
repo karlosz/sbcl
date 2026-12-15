@@ -66,3 +66,15 @@
     (assert (eql (redefined-super-a c) 1))
     (assert (eq (redefined-super-z c) 'z))
     (assert (eq (slot-value c 'z) 'z))))
+
+;;; EVAL (loading source) defines a condition without compiling anything.
+(with-test (:name (define-condition eval :no-compilation)
+            :skipped-on (:and :x86-64 :gc-stress)) ; encapsulate hangs
+  (let ((count 0))
+    (sb-int:encapsulate 'sb-c:eval-with-compile-in-lexenv 'call-counter
+                        (lambda (realfun &rest args)
+                          (incf count)
+                          (apply realfun args)))
+    (unwind-protect (eval '(define-condition evaluated-condition (error) ()))
+      (sb-int:unencapsulate 'sb-c:eval-with-compile-in-lexenv 'call-counter))
+    (assert (zerop count))))
