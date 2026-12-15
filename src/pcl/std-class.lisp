@@ -1790,9 +1790,9 @@
 ;;; allocation (at least, for SBCL; maybe for others it can).
 ;;; Calling ALLOCATE-INSTANCE from CHANGE-CLASS doesn't seem to be mandatory.
 ;;; At least 4 other Lisp implementations I tested don't call it.
-(macrolet ((with-temporary-instance ((var) &body body)
-             `(dx-let ((,var (%make-instance (1+ sb-vm:instance-data-start))))
-                ,@body)))
+(defmacro with-temporary-instance ((var) &body body)
+  `(dx-let ((,var (%make-instance (1+ sb-vm:instance-data-start))))
+     ,@body))
 (defmethod change-class ((instance standard-object) (new-class standard-class)
                          &rest initargs)
   (check-new-class-not-metaobject new-class)
@@ -1811,7 +1811,7 @@
       (when (eq class (find-class 'class))
         (return nil)))
     (with-temporary-instance (temp)
-      (%change-class temp instance new-class initargs)))))
+      (%change-class temp instance new-class initargs))))
 
 (defmethod change-class ((instance t)
                          (new-class forward-referenced-class) &rest initargs)
@@ -1821,20 +1821,20 @@
    '((:amop :generic-function ensure-class-using-class)
      (:amop :initialization class))))
 
-(macrolet ((with-temporary-funinstance ((var) &body body)
-             `(dx-let ((,var (%make-funcallable-instance
-                              (+ sb-vm:instance-data-start 2))))
-                (dx-flet ((signal-error ()
-                            (declare (optimize (sb-c::verify-arg-count 0)))
-                            (error-no-implementation-function ,var)))
-                  (setf (%funcallable-instance-fun ,var) #'signal-error)
-                  ,@body))))
+(defmacro with-temporary-funinstance ((var) &body body)
+  `(dx-let ((,var (%make-funcallable-instance
+                   (+ sb-vm:instance-data-start 2))))
+     (dx-flet ((signal-error ()
+                 (declare (optimize (sb-c::verify-arg-count 0)))
+                 (error-no-implementation-function ,var)))
+       (setf (%funcallable-instance-fun ,var) #'signal-error)
+       ,@body)))
 (defmethod change-class ((instance funcallable-standard-object)
                          (new-class funcallable-standard-class)
                          &rest initargs)
   (check-new-class-not-metaobject new-class)
   (with-temporary-funinstance (temp)
-    (%change-class temp instance new-class initargs))))
+    (%change-class temp instance new-class initargs)))
 
 (defmethod change-class ((instance standard-object)
                          (new-class funcallable-standard-class)
