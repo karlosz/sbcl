@@ -457,27 +457,6 @@
     (declare (ignore args))
     (error "~:(~A~) function~@[ for ~S~] not yet initialized."
            type slotd)))
-;;; We use a structure here, because fast slot-accesses to this information
-;;; are critical to making SLOT-VALUE-USING-CLASS &co fast: places that need
-;;; these functions can access the SLOT-INFO directly, avoiding the overhead
-;;; of accessing a standard-instance.
-(defstruct (slot-info
-            (:copier nil)
-            (:constructor make-slot-info
-                (&key slotd typecheck allocation location
-                   (reader (uninitialized-accessor-function :reader slotd))
-                   (writer (uninitialized-accessor-function :writer slotd))
-                   (boundp (uninitialized-accessor-function :boundp slotd))
-                   (makunbound (uninitialized-accessor-function :makunbound slotd)))))
-  (typecheck nil :type (or null function))
-  (allocation nil)
-  (location nil)
-  (reader (missing-arg) :type function)
-  (writer (missing-arg) :type function)
-  (boundp (missing-arg) :type function)
-  (makunbound (missing-arg) :type function))
-(declaim (freeze-type slot-info))
-
 (defclass standard-direct-slot-definition (standard-slot-definition
                                            direct-slot-definition)
   ())

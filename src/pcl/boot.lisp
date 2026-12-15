@@ -1246,11 +1246,6 @@ bootstrapping.
   (setf (fdefinition 'unparse-specializer-using-class)
         (symbol-function 'real-unparse-specializer-using-class)))
 
-;;; For passing a list (groveled by the walker) of the required
-;;; parameters whose bindings are modified in the method body to the
-;;; optimized-slot-value* macros.
-(define-symbol-macro %parameter-binding-modified ())
-
 (defmacro simple-lexical-method-functions ((lambda-list
                                             method-args
                                             next-methods
@@ -1339,14 +1334,6 @@ bootstrapping.
       :report "Retry calling the generic function."
       (apply gf args))))
 
-(defstruct (method-call (:copier nil))
-  (function #'identity :type function)
-  call-method-args)
-(defstruct (constant-method-call (:copier nil) (:include method-call))
-  value)
-
-(declaim (sb-ext:freeze-type method-call))
-
 (defmacro invoke-method-call1 (function args cm-args)
   `(let ((.function. ,function)
          (.args. ,args)
@@ -1361,12 +1348,6 @@ bootstrapping.
                              `(list* ,@required-args+rest-arg)
                              `(list ,@required-args+rest-arg))
                         (method-call-call-method-args ,method-call)))
-
-(defstruct (constant-fast-method-call
-             (:copier nil) (:include fast-method-call))
-  value)
-
-(declaim (sb-ext:freeze-type fast-method-call))
 
 ;; The two variants of INVOKE-FAST-METHOD-CALL differ in how REST-ARGs
 ;; are handled. The first one will get REST-ARG as a single list (as

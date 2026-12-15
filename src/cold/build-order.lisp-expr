@@ -117,6 +117,7 @@
  ;; required for some code in 'early-extensions'
  ("src/code/barrier" :not-host)
  ("src/code/parse-body" :c-headers)       ; on host for PARSE-BODY
+ ("src/pcl/early-low" :not-host)
  ("src/compiler/policy" :c-headers)
  #+sb-fasteval ("src/interpreter/basic-env")
 
