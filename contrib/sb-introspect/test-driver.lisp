@@ -217,6 +217,10 @@
 (with-test (:name find-source-stuff.33 :skipped-on :no-source-locs)
   (assert (matchp-name :variable 'cl-user::**global** 29)))
 
+(with-test (:name find-source-stuff.34 :skipped-on :no-source-locs)
+  (assert (definition-source-pathname
+           (first (find-definition-sources-by-name 'or :method-combination)))))
+
 (defun definition-source-text (name type)
   (let* ((source (car (find-definition-sources-by-name name type)))
          (*features* (append *features* sb-impl:+internal-features+))

@@ -375,6 +375,21 @@
                    (1 (sb-pcl::fast-method trace-gf :after (float)) :exit af)
                    (0 (sb-pcl::fast-method trace-gf :around (number)) :exit 84.0)))))
 
+;;; The system's methods are named as when they are loaded.
+(with-test (:name (trace :methods :encapsulate nil :system))
+  (assert (collecting-traces (:encapsulate nil
+                              (method print-object (sb-kernel:logical-host t)))
+            (prin1-to-string (pathname-host "SYS:SRC;")))))
+
+(with-test (:name (trace :methods :system :eql-specializer-name))
+  ;; (a method whose code no other's equals: x86-64 folds identical code)
+  (let ((method (find-method #'documentation '()
+                             (list (find-class 'package)
+                                   (sb-mop:intern-eql-specializer t)))))
+    (assert (equal (sb-kernel:%fun-name (sb-pcl::%method-function-fast-function
+                                         (sb-mop:method-function method)))
+                   '(sb-pcl::fast-method documentation (package (eql t)))))))
+
 (defparameter *expected-trace-gf-number+t-trace*
   '((0 (method trace-gf :around (number)) :enter 42.0)
     (1 (method trace-gf (t)) :enter 42.0)
