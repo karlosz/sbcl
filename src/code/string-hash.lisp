@@ -172,6 +172,7 @@
          (xor (logand 608948948376289905 most-positive-fixnum))
          (xy (logand (+ (* x mul) y) most-positive-fixnum)))
     (logand (logxor xor xy (ash xy -5)) most-positive-fixnum)))
+(define-modify-macro mixf (y) mix)
 
 ;;; Same as above, but don't mask computations to n-positive-fixnum-bits.
 (declaim (inline word-mix))

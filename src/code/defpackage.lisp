@@ -851,6 +851,3 @@ error otherwise.")
                     (list int-max int-psl int-lf))
               (package-name pkg))))
   (format t "~8d~%" tot-ncells)))
-
-(let ((package (find-package "SB-SEQUENCE")))
-  (rename-package package package (list "SEQUENCE")))

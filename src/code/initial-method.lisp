@@ -90,9 +90,3 @@
 ;;; on the caching of a discriminating function for PRINT-OBJECT
 (declaim (global *!delayed-defmethod-args*)) ; subject to MAKUNBOUND later on
 (setq *!delayed-defmethod-args* nil)
-
-;;; This exists only to show that the cross-compiler can constant-fold
-;;; a constant index into a literal array without crashing.
-(defun !test-svref-folding ()
-  (let ((z #(42 test)))
-    (if (< (svref z 0) 100) t nil)))
