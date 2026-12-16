@@ -492,13 +492,12 @@
         ;; wrapped around
         (return-from cache-has-invalid-entries-p nil)))))
 
-(defun hash-table-to-cache (table &key value key-count)
+;;; (of CLASSES, TABLE's keys, in their order, not the hash table's)
+(defun hash-table-to-cache (table classes &key value key-count)
   (let ((cache (make-cache :key-count key-count :value value
                            :size (hash-table-count table))))
-    (maphash (lambda (class value)
-               (setq cache (fill-cache cache (class-wrapper class) value)))
-             table)
-    cache))
+    (dolist (class classes cache)
+      (setq cache (fill-cache cache (class-wrapper class) (gethash class table))))))
 
 ;;; Inserts VALUE to CACHE keyd by LAYOUTS. Expands the cache if
 ;;; necessary, and returns the new cache.
