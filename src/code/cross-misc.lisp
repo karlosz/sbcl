@@ -155,6 +155,32 @@
   (declare (type string thing))
   (make-symbol thing))
 
+;;; The target's UNION, whose order PCL's results take
+(defun sb-xc:union (list1 list2 &key key (test #'eql) test-not)
+  (flet ((in (x list x-first) ; is X, LIST1's if X-FIRST, in LIST?
+           (let ((x (if key (funcall key x) x)))
+             (member-if (lambda (y)
+                          (let ((y (if key (funcall key y) y)))
+                            (multiple-value-bind (a b)
+                                (if x-first (values x y) (values y x))
+                              (if test-not
+                                  (not (funcall test-not a b))
+                                  (funcall test a b)))))
+                        list))))
+    (cond ((null list1) list2)
+          ((null list2) list1)
+          ((null (cdr list1))
+           (if (in (car list1) list2 t) list2 (cons (car list1) list2)))
+          ((null (cdr list2))
+           (if (in (car list2) list1 nil) list1 (cons (car list2) list1)))
+          (t ; the shorter list, after the other's missing elements reversed
+           (let* ((swap (> (length list1) (length list2)))
+                  (short (if swap list2 list1))
+                  (result short))
+             (dolist (x (if swap list1 list2) result)
+               (unless (in x short swap)
+                 (push x result))))))))
+
 ;;; These functions are needed for constant-folding.
 (defun simple-array-nil-p (object)
   (when (typep object 'array)
