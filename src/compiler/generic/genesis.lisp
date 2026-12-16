@@ -2680,21 +2680,32 @@ Legal values for OFFSET are -4, -8, -12, ..."
 (defvar *load-time-value-counter*)
 
 (define-cold-fop (fop-funcall (n))
-  (if (= n 0)
-      (let ((counter *load-time-value-counter*))
-        (push (cold-list (cold-intern :load-time-value)
-                         (pop-stack)
-                         (number-to-core counter)) *!cold-toplevels*)
-        (setf *load-time-value-counter* (1+ counter))
-        (make-ltv-patch counter))
-      (let ((des (pop-stack)))
-        (unless (and (= n 1)
-                     (eq (pop-stack) 'values-specifier-type))
-          (error "Can't FOP-FUNCALL random stuff in cold load."))
-        (let ((spec (if (descriptor-p des) (host-object-from-core des) des)))
-          (ctype-to-core (if (eq spec '*)
-                             *wild-type*
-                             (values-specifier-type spec)))))))
+  (flet ((load-time-value-patch (value)
+           (let ((counter *load-time-value-counter*))
+             (push (cold-list (cold-intern :load-time-value)
+                              value
+                              (number-to-core counter))
+                   *!cold-toplevels*)
+             (setf *load-time-value-counter* (1+ counter))
+             (make-ltv-patch counter))))
+    (if (= n 0)
+        (load-time-value-patch (pop-stack))
+        (let* ((args (nreverse (loop repeat n collect (pop-stack))))
+               (function (pop-stack))
+               (des (car args))
+               (arg (if (descriptor-p des) (host-object-from-core des) des)))
+          (unless (= n 1)
+            (error "Can't FOP-FUNCALL random stuff in cold load."))
+          (ecase function
+            (values-specifier-type
+             (ctype-to-core (if (eq arg '*)
+                                *wild-type*
+                                (values-specifier-type arg))))
+            (symbol-global-value
+             (let ((value (read-wordindexed (cold-intern arg) sb-vm:symbol-value-slot)))
+               (if (= (descriptor-bits value) sb-vm:unbound-marker-widetag)
+                   (load-time-value-patch (cold-intern arg))
+                   value))))))))
 
 (defun finalize-load-time-value-noise ()
   (cold-set '*!load-time-values*

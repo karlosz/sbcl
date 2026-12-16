@@ -648,6 +648,13 @@
     (dump-fop 'fop-funcall file 0))
   (dump-pop file))
 
+#+sb-xc-host
+(defun fasl-dump-load-time-global-value (name file)
+  (dump-object 'symbol-global-value file)
+  (dump-object name file)
+  (dump-fop 'fop-funcall file 1)
+  (dump-pop file))
+
 ;;; Return T iff CONSTANT has already been dumped. It's been dumped if
 ;;; it's in the EQ table.
 ;;;
