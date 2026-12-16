@@ -717,8 +717,7 @@
 ;;;
 ;;; Each TOPLEVEL-THING can be a function to be executed or a fixup or
 ;;; loadtime value, represented by (CONS KEYWORD ..).
-(declaim (special *!cold-toplevels* *cold-methods*))
-
+(declaim (special *!cold-toplevels*))
 
 ;;;; miscellaneous stuff to read and write the core memory
 (declaim (ftype (function (descriptor sb-vm:word) descriptor) read-wordindexed))
@@ -1300,29 +1299,6 @@ core and return a descriptor to it."
 ;;; to the host's COLD-LAYOUT proxy for that layout.
 (defvar *cold-layout-by-addr*)
 
-;;; Initial methods require that we sort possible methods by the depthoid.
-;;; Most of the objects printed in cold-init are ordered hierarchically in our
-;;; type lattice; the major exceptions are ARRAY and VECTOR at depthoid -1.
-;;; Of course we need to print VECTORs because a STRING is a vector,
-;;; and vector has to precede ARRAY. Kludge it for now.
-(defun class-depthoid (class-name) ; DEPTHOID-ish thing, any which way you can
-  (case class-name
-    (vector 1/2)
-    (array  1/4)
-    ;; The depthoid of CONDITION has to be faked. The proper value is 1.
-    ;; But STRUCTURE-OBJECT is also at depthoid 1, and its predicate
-    ;; is %INSTANCEP (which is too weak), so to select the correct method
-    ;; we have to make CONDITION more specific.
-    ;; In reality it is type disjoint from structure-object.
-    (condition 2)
-    (t
-     (acond ((gethash class-name *cold-layouts*)
-             (cold-layout-depthoid it))
-            ((info :type :compiler-layout class-name)
-             (layout-depthoid it))
-            (t
-             (error "Unknown depthoid for ~S" class-name))))))
-
 (declaim (ftype function read-slot %write-slots write-slots))
 (flet ((infer-metadata (x)
          (type-dd-slots-or-lose
@@ -1457,22 +1433,6 @@ core and return a descriptor to it."
 
     result))
 
-(defun predicate-for-specializer (type-name)
-  (let ((classoid (find-classoid type-name nil)))
-    (typecase classoid
-      (structure-classoid
-       (dd-predicate-name (sb-kernel::layout-%info (classoid-layout classoid))))
-      (built-in-classoid
-       (let ((translation (specifier-type type-name)))
-         (aver (not (contains-unknown-type-p translation)))
-         (let ((predicate (find translation sb-c::*backend-type-predicates*
-                                :test #'type= :key #'car)))
-           (cond (predicate (cdr predicate))
-                 ((eq type-name 'stream) 'streamp)
-                 ((eq type-name 'pathname) 'pathnamep)
-                 ((eq type-name 't) 'constantly-t)
-                 (t (error "No predicate for builtin: ~S" type-name)))))))))
-
 ;;; Map from host object to target object
 (defvar *host->cold-ctype*)
 
@@ -1491,19 +1451,6 @@ core and return a descriptor to it."
                      :class (sb-kernel::numtype-aspects-class val)
                      :precision (sb-kernel::numtype-aspects-precision val))
         cold-obj)))
-
-(defvar *dsd-index-cache* nil)
-(defun dsd-index-cached (type-name slot-name)
-  (let ((cell (find-if (lambda (x)
-                         (and (eq (caar x) type-name) (eq (cdar x) slot-name)))
-                       *dsd-index-cache*)))
-    (if cell
-        (cdr cell)
-        (let* ((dd-slots (car (get type-name 'dd-proxy)))
-               (dsd (find slot-name dd-slots :key #'dsd-name))
-               (index (dsd-index dsd)))
-          (push (cons (cons type-name slot-name) index) *dsd-index-cache*)
-          index))))
 
 (defun ctype-to-core (obj)
   (declare (type (or ctype xset list) obj))
@@ -2783,62 +2730,6 @@ Legal values for OFFSET are -4, -8, -12, ..."
   (let ((fn (pop-stack))
         (name (pop-stack)))
     (cold-fset name fn)))
-
-(define-cold-fop (fop-mset)
-  (let ((fn (pop-stack))
-        (specializers (pop-stack))
-        (qualifiers (pop-stack))
-        (name (pop-stack)))
-    ;; Methods that are qualified or are specialized on more than
-    ;; one argument do not work on start-up, since our start-up
-    ;; implementation of method dispatch is single dispatch only.
-    (cond ((and (null qualifiers)
-                (= (do ((n 0) (list specializers (cold-cdr list)))
-                       ((cold-null list) n)
-                     (unless (descriptor= (cold-car list) *t-descriptor*) (incf n)))
-                   1))
-           (push (list (cold-car specializers) fn)
-                 (cdr (or (assoc name *cold-methods*)
-                          (car (push (list name) *cold-methods*))))))
-          (t
-           ;; I think it's a bit suspicious that genesis can just ignore some stuff
-           ;; that was compiled into the cold core.
-           #+nil
-           (format t "~&Skipping fop-mset ~S ~:S ~S~%"
-                   (host-object-from-core name)
-                   (host-object-from-core qualifiers)
-                   (host-object-from-core specializers))))))
-
-;;; Order all initial methods so that the first one whose guard
-;;; returns T is the most specific method. LAYOUT-DEPTHOID is a valid
-;;; sort key for this because we don't have multiple inheritance in
-;;; the system object type lattice.
-(defun sort-initial-methods ()
-  (cold-set
-   'sb-pcl::*!initial-methods*
-   (list-to-core
-    (loop for (gf-name . methods) in *cold-methods*
-          collect
-          (cold-cons
-           (cold-intern gf-name)
-           (vector-in-core
-            (loop for (class fun)
-                    ;; Methods must be sorted because we invoke
-                    ;; only the first applicable one.
-                    in (stable-sort methods #'> ; highest depthoid first
-                                    :key (lambda (method)
-                                           (class-depthoid (warm-symbol (car method)))))
-                  collect
-                  (vector-in-core
-                   (let ((class-symbol (warm-symbol class)))
-                     (list (cold-intern
-                            (predicate-for-specializer class-symbol))
-                           (acond ((gethash class-symbol *cold-layouts*)
-                                   (cold-layout-descriptor it))
-                                  (t
-                                   (aver (predicate-for-specializer class-symbol))
-                                   class))
-                           fun))))))))))
 
 ;;; The operations of the bridge's writer
 
@@ -4539,9 +4430,6 @@ INDEX   LINK-ADDR       FNAME    FUNCTION  NAME
            (*cold-layouts* (make-hash-table :test 'eq)) ; symbol -> cold-layout
            (*cold-layout-by-addr* (make-hash-table :test 'eql)) ; addr -> cold-layout
            (*tls-index-to-symbol* nil)
-           ;; '*COLD-METHODS* is never seen in the target, so does not need
-           ;; to adhere to the #\! convention for automatic uninterning.
-           (*cold-methods* nil)
            (*!cold-toplevels* nil)
            *asm-routine-alist*
            *assembler-routines*
@@ -4603,8 +4491,8 @@ INDEX   LINK-ADDR       FNAME    FUNCTION  NAME
       (sb-cold::check-no-new-cl-symbols)
 
       (when (and verbose core-file-name)
-        (format t "~&; SB-Loader: (~D~@{+~D~}) methods/other~%"
-                (reduce #'+ *cold-methods* :key (lambda (x) (length (cdr x))))
+        (format t "~&; SB-Loader: (~D~@{+~D~}) PCL functions/other~%"
+                (hash-table-count *cold-pcl-functions*)
                 (length *!cold-toplevels*)))
 
       (cold-set '*!cold-toplevels* (list-to-core (nreverse *!cold-toplevels*)))
@@ -4612,7 +4500,6 @@ INDEX   LINK-ADDR       FNAME    FUNCTION  NAME
 
       ;; Tidy up loose ends left by cold loading. ("Postpare from cold load?")
       (when core-file-name
-        (sort-initial-methods)
         (fill-primitive-object-layouts)
         (resolve-deferred-known-funs)
         (setq foreign-symbols (foreign-symbols-to-core))
