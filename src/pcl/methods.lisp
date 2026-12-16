@@ -1585,18 +1585,18 @@
       (aver (null dfun-state)))
     (typecase dfun-state
       (null
-       (when (eq gf (load-time-value #'compute-applicable-methods t))
+       (when (eq gf #'compute-applicable-methods)
          (update-all-c-a-m-gf-info gf))
-       (cond ((eq gf (load-time-value #'slot-value-using-class t))
+       (cond ((eq gf #'slot-value-using-class)
               (update-slot-value-gf-info gf 'reader)
               (!global-function slot-value-using-class-dfun))
-             ((eq gf (load-time-value #'(setf slot-value-using-class) t))
+             ((eq gf #'(setf slot-value-using-class))
               (update-slot-value-gf-info gf 'writer)
               (!global-function setf-slot-value-using-class-dfun))
-             ((eq gf (load-time-value #'slot-boundp-using-class t))
+             ((eq gf #'slot-boundp-using-class)
               (update-slot-value-gf-info gf 'boundp)
               (!global-function slot-boundp-using-class-dfun))
-             ((eq gf (load-time-value #'slot-makunbound-using-class t))
+             ((eq gf #'slot-makunbound-using-class)
               (update-slot-value-gf-info gf 'makunbound)
               (!global-function slot-makunbound-using-class-dfun))
              ;; KLUDGE: PRINT-OBJECT is not a special-case in the sense

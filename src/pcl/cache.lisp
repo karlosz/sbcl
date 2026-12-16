@@ -398,8 +398,7 @@
 
 (declaim (inline random-fixnum))
 (defun random-fixnum ()
-  (random (1+ most-positive-fixnum)
-          (load-time-value *pcl-misc-random-state*)))
+  (random (1+ most-positive-fixnum) *pcl-misc-random-state*))
 
 ;;; Lambda which executes its body (or not) randomly. Used to drop
 ;;; random cache entries.
