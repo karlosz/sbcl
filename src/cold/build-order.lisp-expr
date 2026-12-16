@@ -598,7 +598,6 @@
  ("src/code/setf")
  ("src/code/macros")
  ("src/code/loop")
- ("src/code/early-defmethod")
 
  ;; the parts of PCL that the files below need (the rest follow them)
  ("src/pcl/walk")
