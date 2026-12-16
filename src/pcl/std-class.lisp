@@ -476,6 +476,29 @@
           (error 'type-error :expected-type type :datum value))))
     value))
 
+;;; The cells of CLASS's direct slots of :CLASS allocation
+(defun update-class-slot-cells (class direct-slots slot-names)
+  (setf (plist-value class 'class-slot-cells)
+        (let ((old-class-slot-cells (plist-value class 'class-slot-cells))
+              (safe (safe-p class))
+              (collect '()))
+          (dolist (dslotd direct-slots)
+            (when (eq :class (slot-definition-allocation dslotd))
+              ;; see CLHS 4.3.6
+              (let* ((name (slot-definition-name dslotd))
+                     (old (assoc name old-class-slot-cells)))
+                (if (or (not old)
+                        (eq t slot-names)
+                        (member name slot-names :test #'eq))
+                    (let* ((initfunction (slot-definition-initfunction dslotd))
+                           (value
+                            (if initfunction
+                                (call-initfun initfunction dslotd safe)
+                                +slot-unbound+)))
+                      (push (cons name value) collect))
+                    (push old collect)))))
+          (nreverse collect))))
+
 (defmethod shared-initialize :after
     ((class std-class) slot-names &key
      (direct-superclasses nil direct-superclasses-p)
@@ -502,26 +525,7 @@
             (slot-value class 'direct-slots)))
   (when direct-default-initargs-p
     (setf (plist-value class 'direct-default-initargs) direct-default-initargs))
-  (setf (plist-value class 'class-slot-cells)
-        (let ((old-class-slot-cells (plist-value class 'class-slot-cells))
-              (safe (safe-p class))
-              (collect '()))
-          (dolist (dslotd direct-slots)
-            (when (eq :class (slot-definition-allocation dslotd))
-              ;; see CLHS 4.3.6
-              (let* ((name (slot-definition-name dslotd))
-                     (old (assoc name old-class-slot-cells)))
-                (if (or (not old)
-                        (eq t slot-names)
-                        (member name slot-names :test #'eq))
-                    (let* ((initfunction (slot-definition-initfunction dslotd))
-                           (value
-                            (if initfunction
-                                (call-initfun initfunction dslotd safe)
-                                +slot-unbound+)))
-                      (push (cons name value) collect))
-                    (push old collect)))))
-          (nreverse collect)))
+  (update-class-slot-cells class direct-slots slot-names)
   (add-direct-subclasses class direct-superclasses)
   (if (class-finalized-p class)
       ;; required by AMOP, "Reinitialization of Class Metaobjects"
