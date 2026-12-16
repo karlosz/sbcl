@@ -235,7 +235,7 @@
   (flet ((adjoin-to (collection)
            (let ((collection (the simple-vector (or collection (vector 0 0 0 0))))
                  (hole))
-             (declare (optimize (sb-c::insert-array-bounds-checks 0)))
+             #-sb-xc-host (declare (optimize (sb-c::insert-array-bounds-checks 0)))
              (loop for i downfrom (1- (length collection)) to 0
                    do (let ((elt (svref collection i)))
                         (cond ((eq elt method) (return-from adjoin-to collection))
@@ -245,7 +245,7 @@
                (return-from adjoin-to collection))
              (let* ((old-size (length collection))
                     (new-size (ash (* old-size 3) -1)) ; scale up by 3/2
-                    (new (replace (make-array new-size) collection)))
+                    (new (replace (make-array new-size :initial-element 0) collection)))
                (setf (aref new old-size) method)
                new))))
     (let ((cell (specializer-method-holder specializer)))
@@ -884,7 +884,7 @@
              (layout (classoid-layout lclass)))
         (setf (classoid-pcl-class lclass) class)
         (setf (slot-value class 'wrapper) layout)
-        (sb-kernel::install-struct-slot-mapper layout)
+        #-sb-xc-host (sb-kernel::install-struct-slot-mapper layout)
         (setf (layout-slot-table layout) (make-slot-table class slots))))
     (setf (slot-value class 'finalized-p) t)
     (add-slot-accessors class direct-slots)))
@@ -1343,7 +1343,9 @@
           (setq allocation (slot-definition-allocation slotd)
                 allocation-class (slot-definition-class slotd)
                 allocp t))
-        (setq initargs (union (slot-definition-initargs slotd) initargs))
+        (let ((more (slot-definition-initargs slotd)))
+          ;; (some hosts' UNION reverses MORE if INITARGS is empty)
+          (setq initargs (if initargs (union more initargs) more)))
         (let ((slotd-type (slot-definition-type slotd)))
           (setq type (cond
                        ((eq type t) slotd-type)
@@ -1829,7 +1831,7 @@
   `(dx-let ((,var (%make-funcallable-instance
                    (+ sb-vm:instance-data-start 2))))
      (dx-flet ((signal-error ()
-                 (declare (optimize (sb-c::verify-arg-count 0)))
+                 #-sb-xc-host (declare (optimize (sb-c::verify-arg-count 0)))
                  (error-no-implementation-function ,var)))
        (setf (%funcallable-instance-fun ,var) #'signal-error)
        ,@body)))

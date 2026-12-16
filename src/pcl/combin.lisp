@@ -571,7 +571,8 @@
               (declare (ignore n))
               (when allowp
                 (return-from compute-applicable-keywords (values t nopt)))
-              (setq keys (union method-keys keys)))))
+              (dolist (key method-keys) ; (UNION's order differs between hosts)
+                (pushnew key keys)))))
         (aver any-keyp)
         (values (if allowp t keys) nopt)))))
 

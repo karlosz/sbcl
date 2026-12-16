@@ -88,14 +88,14 @@
   (and (constantp form)
        (let ((constant (constant-form-value form)))
          (or (and (symbolp constant)
-                  (not (null (symbol-package constant))))
+                  (not (null (cl:symbol-package constant))))
              (classp form)))))
 
 (defun constant-symbol-p (form)
   (and (constantp form)
        (let ((constant (constant-form-value form)))
          (and (symbolp constant)
-              (not (null (symbol-package constant)))))))
+              (not (null (cl:symbol-package constant)))))))
 
 ;;; Somewhat akin to DEFAULT-INITARGS, but just collecting the defaulted
 ;;; initargs for the call.
@@ -449,6 +449,7 @@
 ;;; This used to be a compiler macro but compiler macros are invoked
 ;;; before FOP compilation, while source transforms aren't, there's no
 ;;; reason to optimize make-instance for top-level forms
+#-sb-xc-host ; the target compiler's
 (sb-c:define-source-transform make-instance (&whole form &rest args &environment env)
   ;; Compiling an optimized constructor for a non-standard class means
   ;; compiling a lambda with (MAKE-INSTANCE #<SOME-CLASS X> ...) in it
@@ -458,6 +459,7 @@
         (make-instance->constructor-call form (safe-code-p env)))
       form))
 
+#-sb-xc-host ; the target compiler's
 (sb-c:define-source-transform allocate-instance (class &rest initargs)
   (if (or *compiling-optimized-constructor*
           initargs)

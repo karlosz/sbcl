@@ -899,7 +899,7 @@ bootstrapping.
              (plist (when (and constant-value-p
                                (or (typep constant-value '(or number character))
                                    (and (symbolp constant-value)
-                                        (symbol-package constant-value))))
+                                        (cl:symbol-package constant-value))))
                          (list :constant-value constant-value)))
              (applyp (dolist (p lambda-list nil)
                        (cond ((memq p '(&optional &rest &key))
@@ -1364,13 +1364,13 @@ bootstrapping.
 (defmacro invoke-fast-method-call/more (method-call
                                         rest-arg
                                         &rest required-args)
-  (macrolet ((generate-call (n)
-               ``(funcall (fast-method-call-function ,method-call)
-                          (fast-method-call-pv ,method-call)
-                          (fast-method-call-next-method-call ,method-call)
-                          ,@required-args
-                          ,@(loop for x below ,n
-                                  collect `(fast-&rest-nth ,x ,rest-arg)))))
+  (flet ((generate-call (n)
+           `(funcall (fast-method-call-function ,method-call)
+                     (fast-method-call-pv ,method-call)
+                     (fast-method-call-next-method-call ,method-call)
+                     ,@required-args
+                     ,@(loop for x below n
+                             collect `(fast-&rest-nth ,x ,rest-arg)))))
     ;; The cases with only small amounts of required arguments passed
     ;; are probably very common, and special-casing speeds them up by
     ;; a factor of 2 with very little effect on the other
@@ -2238,7 +2238,7 @@ bootstrapping.
                             *internal-pcl-generalized-fun-name-symbols*))
                nil)
               (t (let* ((symbol (fun-name-block-name name))
-                        (package (symbol-package symbol))
+                        (package (cl:symbol-package symbol))
                         (pcl-package #.(find-package "SB-PCL")))
                    (and (or (eq package pcl-package)
                             (memq package (package-use-list pcl-package)))

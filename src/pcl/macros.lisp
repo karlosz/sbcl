@@ -83,6 +83,7 @@
                         errorp))
 
 
+#-sb-xc-host ; (the host can't dump the cell)
 (define-compiler-macro find-class (&whole form
                                    symbol &optional (errorp t) environment)
   (declare (ignore environment))
