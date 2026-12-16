@@ -1608,7 +1608,8 @@ core and return a descriptor to it."
              (symbol   (chill-layout 'symbol t-layout)))
         (chill-layout 'null t-layout sequence list symbol))
       (chill-layout 'sb-lockless::list-node t-layout s-o-layout)
-      (chill-layout 'stream t-layout))))
+      (chill-layout 'stream t-layout)
+      (chill-layout 'sb-kernel::classoid-cell t-layout s-o-layout))))
 
 ;;;; interning symbols in the cold image
 
@@ -2689,14 +2690,18 @@ Legal values for OFFSET are -4, -8, -12, ..."
                          (number-to-core counter)) *!cold-toplevels*)
         (setf *load-time-value-counter* (1+ counter))
         (make-ltv-patch counter))
-      (let ((des (pop-stack)))
-        (unless (and (= n 1)
-                     (eq (pop-stack) 'values-specifier-type))
+      (let* ((des (pop-stack))
+             (arg (if (descriptor-p des) (host-object-from-core des) des))
+             (function (pop-stack)))
+        (unless (= n 1)
           (error "Can't FOP-FUNCALL random stuff in cold load."))
-        (let ((spec (if (descriptor-p des) (host-object-from-core des) des)))
-          (ctype-to-core (if (eq spec '*)
-                             *wild-type*
-                             (values-specifier-type spec)))))))
+        (ecase function
+          (values-specifier-type
+           (ctype-to-core (if (eq arg '*)
+                              *wild-type*
+                              (values-specifier-type arg))))
+          (find-classoid-cell
+           (cold-find-classoid-cell arg :create t))))))
 
 (defun finalize-load-time-value-noise ()
   (cold-set '*!load-time-values*

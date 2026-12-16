@@ -498,12 +498,12 @@
 
 ;;; We use an indirection to allow forward referencing of class
 ;;; definitions with load-time resolution.
-(defstruct (classoid-cell
-             (:copier nil)
-             (:constructor make-classoid-cell (name &optional classoid))
-             (:print-object (lambda (s stream)
-                              (print-unreadable-object (s stream :type t)
-                                (prin1 (classoid-cell-name s) stream)))))
+(def!struct (classoid-cell
+              (:copier nil)
+              (:constructor make-classoid-cell (name &optional classoid))
+              (:print-object (lambda (s stream)
+                               (print-unreadable-object (s stream :type t)
+                                 (prin1 (classoid-cell-name s) stream)))))
   ;; Name of class we expect to find.
   (name nil :type symbol :read-only t)
   ;; Classoid or NIL if not yet defined.
@@ -511,7 +511,7 @@
   ;; PCL class, if any
   (pcl-class nil))
 (declaim (freeze-type classoid-cell))
-(!set-load-form-method classoid-cell (:xc :target)
+(!set-load-form-method classoid-cell (:target)
   (lambda (self env)
     (declare (ignore env))
     `(find-classoid-cell ',(classoid-cell-name self) :create t)))
