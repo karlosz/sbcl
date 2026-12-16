@@ -1173,10 +1173,6 @@
 (define-fop 74 :not-host (fop-fset (name fn) nil)
   (declare (ignore name fn)))
 
-;;; Like FOP-FSET, but for method definitions.
-(define-fop 75 :not-host (fop-mset (name qualifiers specializer fn) nil)
-  (declare (ignore name qualifiers specializer fn)))
-
 ;;; Modify a slot of the code boxed constants.
 (define-fop 20 (fop-alter-code ((:operands index) code value) nil)
   (setf (code-header-ref code index) value)
