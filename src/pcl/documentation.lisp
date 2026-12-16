@@ -599,7 +599,9 @@ comparison.")
           'vector))
 
 (defun whitespacep (char)
-  (find char '(#\Tab #\Space #\Page #\Newline #\Return)))
+  ;; Tab, Space, Page, Newline, Return (by code: the cross-compiler's
+  ;; source has only standard characters)
+  (find (char-code char) '(9 32 12 10 13)))
 
 (defun blankp (line)
   (null (indentation line)))

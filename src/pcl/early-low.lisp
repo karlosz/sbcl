@@ -81,7 +81,7 @@
   ;; Suppress a code-deletion note.  FIXME: doing the FIXME above,
   ;; integrating PCL more with the compiler, would remove the need for
   ;; this icky stuff.
-  (declare (optimize (inhibit-warnings 3)))
+  #-sb-xc-host (declare (optimize (inhibit-warnings 3)))
   ;; Was: (WHEN (PCL-INSTANCE-P INSTANCE) (GET-SLOTS INSTANCE))
   ;; but we can do better then to perform STD-/FSC- discrimination twice
   ;; (once in the test of PCL-INSTANCE-P and once in GET-SLOTS).

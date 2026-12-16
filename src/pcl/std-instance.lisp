@@ -268,7 +268,7 @@
 
 (defun find-slot-cell (wrapper slot-name)
   (declare (symbol slot-name))
-  (declare (optimize (sb-c:insert-array-bounds-checks 0)))
+  #-sb-xc-host (declare (optimize (sb-c:insert-array-bounds-checks 0)))
   (let* ((vector (layout-slot-table wrapper))
          (modulus (truly-the index (svref vector 0)))
          (index (rem (symbol-hash slot-name) modulus))
@@ -298,7 +298,7 @@
          (vector (make-array n :initial-element nil)))
     (flet ((add-to-vector (name slot)
              (declare (symbol name)
-                      (optimize (sb-c:insert-array-bounds-checks 0)))
+                      #-sb-xc-host (optimize (sb-c:insert-array-bounds-checks 0)))
              (let ((index (rem (symbol-hash name) n)))
                (setf (svref vector index)
                      (acons name

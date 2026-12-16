@@ -1712,7 +1712,7 @@
            (canonize (k)
              (multiple-value-bind (kw var)
                  (parse-key-arg-spec k)
-               (if (and (eql (symbol-package kw) *keyword-package*)
+               (if (and (eql (cl:symbol-package kw) *keyword-package*)
                         (string= kw var))
                    var
                    (list (list kw var))))))
@@ -1740,7 +1740,7 @@
   (flet ((canonize (k)
            (multiple-value-bind (kw var)
                (parse-key-arg-spec k)
-             (if (and (eql (symbol-package kw) *keyword-package*)
+             (if (and (eql (cl:symbol-package kw) *keyword-package*)
                       (string= kw var))
                  var
                  (list (list kw var))))))
