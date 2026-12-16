@@ -135,6 +135,7 @@
  ("src/code/early-package" :not-host)
 
  ("src/code/early-raw-slots" :c-headers)
+ ("src/code/thread-structs" :c-headers #-sb-devel :block-compile) ; some defstructs for genesis
 
  ("src/code/maphash" :not-host)
  ("src/code/sysmacs" :not-host)
@@ -147,7 +148,6 @@
  ("src/code/type-class" :c-headers)
 
  ("src/code/cas" :not-host)
- ("src/code/thread-structs" :c-headers #-sb-devel :block-compile) ; some defstructs for genesis
  ("src/compiler/early-c" :c-headers)
  ("src/pcl/slot-name")
 
