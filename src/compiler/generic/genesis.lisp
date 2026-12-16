@@ -1775,11 +1775,14 @@ core and return a descriptor to it."
                    (error "host-constant-to-core: can't convert ~S"
                           value))))))))
 
-;; Look up the target's descriptor for #'FUN where FUN is a host or cold symbol.
-(defun cold-symbol-function (symbol &optional (errorp t))
-  (let* ((symbol (if (symbolp symbol) symbol (warm-symbol symbol)))
-         (f #+linkage-space (read-wordindexed (cold-intern symbol) sb-vm:symbol-fdefn-slot)
-            #-linkage-space (cold-fdefn-fun (ensure-cold-fdefn symbol))))
+;; Look up the target's descriptor for #'NAME, NAME being a host or cold
+;; function name
+(defun cold-symbol-function (name &optional (errorp t))
+  (let* ((symbol (if (symbolp name) name (warm-fun-name name)))
+         (f (if (symbolp symbol)
+                #+linkage-space (read-wordindexed (cold-intern symbol) sb-vm:symbol-fdefn-slot)
+                #-linkage-space (cold-fdefn-fun (ensure-cold-fdefn symbol))
+                (cold-fdefn-fun (ensure-cold-fdefn name))))) ; (SETF x) ...
     (cond ((and (not (cold-null f)) (/= (descriptor-bits f) 0)) f)
           (errorp (error "Expected a definition for ~S in cold load" symbol))
           (t nil))))
@@ -2235,7 +2238,7 @@ core and return a descriptor to it."
      (ash sb-vm:simple-fun-insts-offset sb-vm:word-shift)))
 
 (defun cold-fset (name function)
-  (aver (= (descriptor-widetag function) sb-vm:simple-fun-widetag))
+  (aver (= (descriptor-lowtag function) sb-vm:fun-pointer-lowtag))
   #-linkage-space
   (let ((fdefn (ensure-cold-fdefn
                 ;; (SETF f) was descriptorized when dumped, symbols were not.
@@ -2248,11 +2251,14 @@ core and return a descriptor to it."
     (write-wordindexed fdefn sb-vm:fdefn-fun-slot function)
     (write-wordindexed/raw
      fdefn sb-vm:fdefn-raw-addr-slot
-     (or #+(or sparc arm riscv loongarch64) ; raw addr is the function descriptor
-         (descriptor-bits function)
-         ;; For all others raw addr is the starting address
-         (+ (descriptor-base-address function)
-            (ash sb-vm:simple-fun-insts-offset sb-vm:word-shift))))
+     (cond ((/= (descriptor-widetag function) sb-vm:simple-fun-widetag)
+            (lookup-assembler-reference 'sb-vm::closure-tramp))
+           (t
+            (or #+(or sparc arm riscv loongarch64) ; raw addr is the function descriptor
+                (descriptor-bits function)
+                ;; For all others raw addr is the starting address
+                (+ (descriptor-base-address function)
+                   (ash sb-vm:simple-fun-insts-offset sb-vm:word-shift))))))
     fdefn)
   #+linkage-space
   (let ((fname (if (symbolp name) (cold-intern name) (ensure-cold-fdefn name))))
@@ -2704,9 +2710,10 @@ Legal values for OFFSET are -4, -8, -12, ..."
                (function (pop-stack))
                (des (car args))
                (arg (if (descriptor-p des) (host-object-from-core des) des)))
-          (unless (= n 1)
+          (unless (or (= n 1) (eq function 'cold-bridge-op))
             (error "Can't FOP-FUNCALL random stuff in cold load."))
           (ecase function
+            (cold-bridge-op (cold-bridge-op arg (cdr args)))
             (values-specifier-type
              (ctype-to-core (if (eq arg '*)
                                 *wild-type*
@@ -2728,7 +2735,10 @@ Legal values for OFFSET are -4, -8, -12, ..."
 (define-cold-fop (fop-funcall-for-effect (n))
   (if (= n 0)
       (push (pop-stack) *!cold-toplevels*)
-      (error "Can't FOP-FUNCALL-FOR-EFFECT random stuff in cold load")))
+      (let ((args (nreverse (loop repeat n collect (pop-stack)))))
+        (unless (eq (pop-stack) 'cold-bridge-op)
+          (error "Can't FOP-FUNCALL-FOR-EFFECT random stuff in cold load"))
+        (cold-bridge-op (car args) (cdr args)))))
 
 (define-cold-fop (fop-named-constant-set (index))
   (push (cold-list (cold-intern :named-constant)
@@ -2826,6 +2836,104 @@ Legal values for OFFSET are -4, -8, -12, ..."
                                    (aver (predicate-for-specializer class-symbol))
                                    class))
                            fun))))))))))
+
+;;; The operations of the bridge's writer
+
+;;; key -> (function . positions)
+(defvar *cold-pcl-functions* (make-hash-table :test 'equal))
+(defvar *cold-method-cells* (make-hash-table :test 'equal)) ; by function name
+
+(defun cold-classoid (name type)
+  (let* ((cell (gethash name *classoid-cells*))
+         (classoid (and cell (read-slot cell :classoid))))
+    (if (and classoid (not (cold-null classoid)))
+        classoid
+        (let ((result (allocate-struct-of-type type)))
+          (dovector (dsd (type-dd-slots-or-lose type))
+            (when (eq (dsd-raw-type dsd) t)
+              (write-wordindexed result (+ sb-vm:instance-slots-offset (dsd-index dsd))
+                                 *nil-descriptor*)))
+          (write-slots (cold-find-classoid-cell name :create t) :classoid result)
+          result))))
+
+(defun allocate-bridge-fin (n-info hash)
+  (declare (ignorable hash))
+  (let* ((n-words (+ sb-vm:funcallable-instance-info-offset n-info))
+         (fin (allocate-cold-descriptor *dynamic* (ash n-words sb-vm:word-shift)
+                                        sb-vm:fun-pointer-lowtag
+                                        #+executable-funinstances :code)))
+    (write-header-word fin (sb-vm::compute-object-header
+                            n-words sb-vm:funcallable-instance-widetag))
+    #-executable-funinstances
+    (write-wordindexed/raw fin sb-vm:funcallable-instance-trampoline-slot
+                           (lookup-assembler-reference 'sb-vm::funcallable-instance-tramp))
+    ;; Its trampoline is its own instructions (WRITE-FUNINSTANCE-PROLOGUE).
+    #+executable-funinstances
+    (progn
+      (write-wordindexed/raw fin sb-vm:funcallable-instance-trampoline-slot
+                             (+ (descriptor-base-address fin) (ash 2 sb-vm:word-shift)))
+      (write-wordindexed/raw fin 2 sb-vm::funinstance-prologue-word0)
+      (write-wordindexed/raw fin 3 (logior sb-vm::funinstance-prologue-word1 (ash hash 32))))
+    fin))
+
+(defun cold-bridge-op (op args)
+  (setq args (mapcar (lambda (x) (if (descriptor-p x) x (host-constant-to-core x))) args))
+  (flet ((data (x) (host-object-from-core x)))
+    (ecase op
+      (:function
+       (destructuring-bind (key positions fun) args
+         (setf (gethash (data key) *cold-pcl-functions*) (cons fun (data positions)))))
+      (:closure
+       (destructuring-bind (key name &rest values) args
+         (destructuring-bind (fun . positions)
+             (or (gethash (data key) *cold-pcl-functions*)
+                 (error "bridge: no function for ~S" (data key)))
+           (if (null positions)
+               fun
+               (let* ((namedp (not (cold-null name)))
+                      (n-values (length positions))
+                      (n-words (+ sb-vm:closure-info-offset n-values
+                                  (if (and namedp (evenp n-values)) 1 0)))
+                      (closure (allocate-object *dynamic* (+ n-words (if namedp 1 0))
+                                                sb-vm:fun-pointer-lowtag)))
+                 (write-header-word
+                  closure
+                  (logior (sb-vm::compute-object-header n-words sb-vm:closure-widetag)
+                          (if namedp #x800000 0))) ; CLOSURE-EXTRA-DATA-INDICATOR
+                 (write-wordindexed/raw closure sb-vm:closure-fun-slot
+                                        #+(or arm64 ppc64 x86 x86-64) (cold-fun-entry-addr fun)
+                                        #-(or arm64 ppc64 x86 x86-64) (descriptor-bits fun))
+                 (loop for position in positions for i from sb-vm:closure-info-offset
+                       do (write-wordindexed closure i (nth position values)))
+                 (when namedp
+                   (write-wordindexed closure n-words name))
+                 closure)))))
+      (:funcallable (allocate-bridge-fin (data (first args)) (data (second args))))
+      (:funcallable-fill
+       (destructuring-bind (fin function layout &rest info) args
+         (write-wordindexed fin sb-vm::funcallable-instance-function-slot function)
+         #+compact-instance-header (set-instance-layout fin layout)
+         #-compact-instance-header
+         (write-wordindexed fin sb-vm::funcallable-instance-layout-slot layout)
+         (loop for value in info
+               for index from sb-vm:funcallable-instance-info-offset
+               do (write-wordindexed fin index value))))
+      (:layout-fill
+       (destructuring-bind (layout classoid slot-table info) args
+         (write-slots layout :classoid classoid :slot-table slot-table :%info info)))
+      (:classoid
+       (destructuring-bind (name type) (mapcar #'data args)
+         (when (member type '(sb-kernel::condition-classoid sb-kernel::standard-classoid))
+           (setf (sb-int:info :type :kind name) :instance))
+         (cold-classoid name type)))
+      (:method-cell
+       (ensure-gethash (data (first args)) *cold-method-cells*
+                       (cold-cons *nil-descriptor* *nil-descriptor*)))
+      (:method-cell-fill
+       (destructuring-bind (name method) args
+         (write-wordindexed (cold-bridge-op :method-cell (list name))
+                            sb-vm:cons-car-slot method)))
+      (:cold-set (cold-set (data (first args)) (second args))))))
 
 (define-cold-fop (fop-fdefn)
   (let ((name (pop-stack)))
@@ -4107,7 +4215,10 @@ INDEX   LINK-ADDR       FNAME    FUNCTION  NAME
           for offset from sb-vm:n-word-bytes by sb-vm:n-word-bytes
           do (let* ((fname (the descriptor (aref table i)))
                     (fun (read-wordindexed fname sb-vm:fdefn-fun-slot)))
-               (unless (zerop (descriptor-bits fun))
+               (when (and (not (zerop (descriptor-bits fun)))
+                          (or (= (descriptor-widetag fun) sb-vm:simple-fun-widetag)
+                              #+executable-funinstances
+                              (= (descriptor-widetag fun) sb-vm:funcallable-instance-widetag)))
                  (setf (bvref-word data offset)
                        (read-bits-wordindexed fun sb-vm:simple-fun-self-slot)))))
     (force-output core-file) ; not sure if this does anything

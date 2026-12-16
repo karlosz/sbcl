@@ -360,6 +360,7 @@
       ;; The cross-compiler wants to dump CTYPE instances as leaves,
       ;; but CLASSOIDs are excluded since they have a MAKE-LOAD-FORM method.
       #+sb-xc-host (cl:typep obj '(or (and ctype (not classoid)) sb-kernel::classoid-cell))
+      #+sb-xc-host (deferred-dump-p obj)
       (eq obj sb-lockless:+tail+)
       ;; Compiler structures that shouldn't end up in fasls
       (typep obj '(or lvar leaf nlx-info
@@ -1829,6 +1830,7 @@ See SB-MANUAL:@THE-VALUES-DECLARATION for more.")
         (allow-values-decl allow-lambda-list)
         (explicit-check)
         (allow-explicit-check allow-lambda-list)
+        (closure-template)
         (lambda-list (if allow-lambda-list :unspecified nil))
         (optimize-qualities)
         (local-optimize)
@@ -1869,6 +1871,9 @@ See SB-MANUAL:@THE-VALUES-DECLARATION for more.")
                                       it))
                     (setq explicit-check (or (cdr spec) t)
                           allow-explicit-check nil)) ; at most one of this decl
+                   #+sb-xc-host
+                   ((and allow-lambda-list (typep spec '(cons (eql closure-template))))
+                    (setq closure-template (cdr spec)))
                    ((equal spec '(top-level-form))) ; ignore
                    ((typep spec '(cons (eql source-form)))
                     (setf source-form (cadr spec)))
@@ -1896,7 +1901,8 @@ See SB-MANUAL:@THE-VALUES-DECLARATION for more.")
     (values lexenv result-type (cdr post-binding-lexenv)
             lambda-list explicit-check source-form
             (when local-optimize
-              (process-optimize-decl local-optimize (lexenv-policy lexenv))))))
+              (process-optimize-decl local-optimize (lexenv-policy lexenv)))
+            closure-template)))
 
 ;;; Return the SPECVAR for NAME to use when we see a local SPECIAL
 ;;; declaration. If there is a global variable of that name, then

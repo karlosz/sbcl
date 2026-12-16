@@ -977,7 +977,7 @@
              (keyp (ll-kwds-keyp llks))
              ((*lexenv* result-type post-binding-lexenv
                         lambda-list explicit-check source-form
-                        local-policy)
+                        local-policy closure-template)
               (process-decls decls (append aux-vars vars) nil
                              :binding-form-p t :allow-lambda-list t))
              (debug-name (if (or debug-name (neq '.anonymous. source-name))
@@ -1016,6 +1016,8 @@
                                                  :local-policy local-policy)))))
     (when explicit-check
       (setf (getf (functional-plist res) 'explicit-check) explicit-check))
+    (when closure-template
+      (setf (getf (functional-plist res) 'closure-template) closure-template))
     (setf (functional-inline-expansion res) (or source-form form))
     (setf (functional-arg-documentation res)
           (if (eq lambda-list :unspecified)
