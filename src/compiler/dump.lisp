@@ -481,6 +481,11 @@
               (dump-object 'values-specifier-type file)
               (dump-object (type-specifier x) file)
               (dump-fop 'fop-funcall file 1))
+             #+sb-xc-host
+             (sb-kernel::classoid-cell
+              (dump-object 'find-classoid-cell file)
+              (dump-object (sb-kernel:classoid-cell-name x) file)
+              (dump-fop 'fop-funcall file 1))
              (instance
               (multiple-value-bind (slot-names slot-names-p)
                   (gethash x (fasl-output-saved-slot-names file))

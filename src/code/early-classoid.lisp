@@ -511,7 +511,7 @@
   ;; PCL class, if any
   (pcl-class nil))
 (declaim (freeze-type classoid-cell))
-(!set-load-form-method classoid-cell (:xc :target)
+(!set-load-form-method classoid-cell (:target)
   (lambda (self env)
     (declare (ignore env))
     `(find-classoid-cell ',(classoid-cell-name self) :create t)))

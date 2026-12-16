@@ -1608,7 +1608,17 @@ core and return a descriptor to it."
              (symbol   (chill-layout 'symbol t-layout)))
         (chill-layout 'null t-layout sequence list symbol))
       (chill-layout 'sb-lockless::list-node t-layout s-o-layout)
-      (chill-layout 'stream t-layout))))
+      (chill-layout 'stream t-layout)
+      ;; Code refers to classoid cells before the structure is defined.
+      (when core-file-name
+        (destructuring-bind (slots &key flags depthoid inherits)
+            (get 'sb-kernel::classoid-cell 'dd-proxy)
+          (declare (ignore slots))
+          (aver (equal inherits '(t structure-object)))
+          (make-cold-layout 'sb-kernel::classoid-cell depthoid flags
+                            (struct-size 'sb-kernel::classoid-cell)
+                            sb-kernel:+layout-all-tagged+
+                            (vector-in-core (list t-layout s-o-layout))))))))
 
 ;;;; interning symbols in the cold image
 
@@ -2701,6 +2711,8 @@ Legal values for OFFSET are -4, -8, -12, ..."
              (ctype-to-core (if (eq arg '*)
                                 *wild-type*
                                 (values-specifier-type arg))))
+            (find-classoid-cell
+             (cold-find-classoid-cell arg :create t))
             (symbol-global-value
              (let ((value (read-wordindexed (cold-intern arg) sb-vm:symbol-value-slot)))
                (if (= (descriptor-bits value) sb-vm:unbound-marker-widetag)

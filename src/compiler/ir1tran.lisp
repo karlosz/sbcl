@@ -359,7 +359,7 @@
       (cl:typep obj 'package)
       ;; The cross-compiler wants to dump CTYPE instances as leaves,
       ;; but CLASSOIDs are excluded since they have a MAKE-LOAD-FORM method.
-      #+sb-xc-host (cl:typep obj '(and ctype (not classoid)))
+      #+sb-xc-host (cl:typep obj '(or (and ctype (not classoid)) sb-kernel::classoid-cell))
       (eq obj sb-lockless:+tail+)
       ;; Compiler structures that shouldn't end up in fasls
       (typep obj '(or lvar leaf nlx-info
