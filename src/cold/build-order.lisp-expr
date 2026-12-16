@@ -615,7 +615,6 @@
  ("src/code/setf")
  ("src/code/macros")
  ("src/code/loop")
- ("src/code/early-defmethod")
 
  ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
  ;; other target-code-building stuff which can't be processed until
