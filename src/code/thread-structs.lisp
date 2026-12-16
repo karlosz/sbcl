@@ -39,8 +39,8 @@
 ;;; in the right effect. To keep struct size unchanged, the owner ID and futex word
 ;;; must be packed into a single raw slot. (None of this is implemented yet!)
 
-(sb-xc:defstruct (mutex (:constructor make-mutex (&key name))
-                        (:copier nil))
+(def!struct (mutex (:constructor make-mutex (&key name))
+                   (:copier nil))
   "Mutex type."
   ;; If #+bitpacked-mutex then the upper half SB-VM:WORD is owner (as a kernel TID)
   ;; and the low 32 bits are the futex word which takes a value from {0,1,2}.

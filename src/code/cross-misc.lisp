@@ -277,8 +277,6 @@
 (define-symbol-macro *gc-epoch* 0)
 (deftype weak-vector () nil)
 (defun weak-vector-p (x) (declare (ignore x)) nil)
-(defun sb-thread:make-mutex (&key name) (list :mock-mutex name))
-(deftype sb-thread:mutex () '(cons (eql :mock-mutex)))
 
 ;;; These functions are required to emulate SBCL kernel functions
 ;;; in a vanilla ANSI Common Lisp cross-compilation host.
