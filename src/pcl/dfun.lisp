@@ -184,7 +184,7 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
     standard-effective-slot-definition standard-direct-slot-definition)
   #'equal)
 
-(define-load-time-global *standard-slot-locations* (make-hash-table :test 'equal))
+(define-cold-init-global *standard-slot-locations* (make-hash-table :test 'equal))
 
 (defun compute-standard-slot-locations ()
   (let ((new (make-hash-table :test 'equal)))

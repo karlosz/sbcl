@@ -322,7 +322,7 @@
 ;;; This table is shared between threads, so needs to be synchronized.
 ;;; (though insertions are only performed when holding the specializer-lock,
 ;;; so the preceding claim is probably overly paranoid.)
-(define-load-time-global *class-eq-specializer-methods*
+(define-cold-init-global *class-eq-specializer-methods*
     (make-hash-table :test 'eq :synchronized t))
 
 (defmethod specializer-method-table ((specializer class-eq-specializer))

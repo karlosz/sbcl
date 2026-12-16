@@ -132,7 +132,7 @@
 ;;; table by hand, use GET-FUN-GENERATOR and ENSURE-FGEN.
 ;;; We use explicit locking for properly scoped R/M/W operation without
 ;;; recursion on the mutex. So the table is not specified as :SYNCHRONIZED.
-(define-load-time-global *fgens* (make-hash-table :test #'equal))
+(define-cold-init-global *fgens* (make-hash-table :test #'equal))
 
 (defun ensure-fgen (test gensyms generator generator-lambda system)
   (let ((table *fgens*))

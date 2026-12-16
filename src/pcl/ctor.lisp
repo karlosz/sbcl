@@ -134,8 +134,8 @@
   :dd-type funcallable-structure)
 
 ;;; All defined ctors.
-(defglobal *all-ctors* (make-hash-table :test #'equal
-                                        :weakness :value))
+(define-cold-init-global *all-ctors* (make-hash-table :test #'equal
+                                                      :weakness :value))
 (declaim (hash-table *all-ctors*))
 
 (defun make-ctor-parameter-list (ctor)

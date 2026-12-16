@@ -394,7 +394,7 @@
      (declare (fixnum ,var))
      ,@body))
 
-(define-load-time-global *pcl-misc-random-state* (make-random-state))
+(define-cold-init-global *pcl-misc-random-state* (make-random-state))
 
 (declaim (inline random-fixnum))
 (defun random-fixnum ()

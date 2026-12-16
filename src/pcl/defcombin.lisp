@@ -52,7 +52,7 @@
   (constructor (error "missing arg") :type function)
   (cache nil :type list)
   (source-location nil :type (or null sb-c:definition-source-location)))
-(defglobal **method-combinations** (make-hash-table :test 'eql))
+(define-cold-init-global **method-combinations** (make-hash-table :test 'eql))
 
 (defmethod find-method-combination ((generic-function generic-function)
                                     name options)
@@ -196,7 +196,7 @@
       `(load-long-defcombin ',type-name ',documentation #',function
                             ',lambda-list ',args-option (sb-c:source-location)))))
 
-(define-load-time-global *long-method-combination-functions* (make-hash-table :test 'eq))
+(define-cold-init-global *long-method-combination-functions* (make-hash-table :test 'eq))
 
 (defun load-long-defcombin (type-name doc function lambda-list args-lambda-list source-location)
   (let ((info (make-method-combination-info

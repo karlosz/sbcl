@@ -61,7 +61,7 @@
   (apply #'shared-initialize instance nil initargs)
   instance)
 
-(defglobal **typecheck-cache** (make-hash-table :test #'equal :synchronized t))
+(define-cold-init-global **typecheck-cache** (make-hash-table :test #'equal :synchronized t))
 
 (defun generate-slotd-typecheck (slotd info)
   (let* ((type (slot-definition-type slotd))

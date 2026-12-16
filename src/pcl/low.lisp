@@ -97,6 +97,10 @@
 (defmacro !global-function (name)
   `#',name)
 
+;;; The host braid will record these, for cold init to set first.
+(defmacro define-cold-init-global (name form)
+  `(define-load-time-global ,name ,form))
+
 ;;; When given a funcallable instance, SET-FUN-NAME *must* side-effect
 ;;; that FIN to give it the name. When given any other kind of
 ;;; function SET-FUN-NAME is allowed to return a new function which is
