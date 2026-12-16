@@ -717,21 +717,20 @@
         `(list* :function ,(name-method-lambda method-lambda)
                 ',initargs)
         (let* ((lambda-list (car lmf-params))
-               (nreq 0)
-               (restp nil)
-               (args nil))
-          (dolist (arg lambda-list)
-            (when (member arg '(&optional &rest &key))
-              (setq restp t)
-              (return nil))
-            (when (eq arg '&aux)
-              (return nil))
-            (incf nreq)
-            (push arg args))
-          (setq args (nreverse args))
-          (setf (getf (getf initargs 'plist) :arg-info) (cons nreq restp))
+               (arg-info (method-arg-info lambda-list)))
+          (setf (getf (getf initargs 'plist) :arg-info) arg-info)
           (make-method-initargs-form-internal1
-           initargs (cddr lmf) args lmf-params restp)))))
+           initargs (cddr lmf) (subseq lambda-list 0 (car arg-info)) lmf-params
+           (cdr arg-info))))))
+
+;;; (NREQ . RESTP) of a method's LAMBDA-LIST
+(defun method-arg-info (lambda-list)
+  (let ((nreq 0))
+    (dolist (arg lambda-list (cons nreq nil))
+      (case arg
+        ((&optional &rest &key) (return (cons nreq t)))
+        (&aux (return (cons nreq nil))))
+      (incf nreq))))
 
 (defun lambda-list-parameter-names (lambda-list)
   ;; Given a valid lambda list, extract the parameter names.
@@ -794,30 +793,34 @@
                                   (append req-args (list '&rest rest-arg))
                                   (if call-next-method-p
                                       req-args
-                                      lambda-list))))
-        `(list*
-          :function
-          (let* ((fmf (,(if *method-name* 'named-lambda 'lambda)
-                        ,@(when *method-name*
-                                ;; function name
-                                (list `(fast-method ,@*method-name*)))
-                        ;; The lambda-list of the FMF
-                        (.pv. .next-method-call. ,@fmf-lambda-list)
-                        ;; body of the function
-                        (declare (ignorable .pv. .next-method-call.)
-                                 (disable-package-locks pv-env-environment))
-                        ,@outer-decls
-                        (symbol-macrolet ((pv-env-environment default))
-                          (fast-lexical-method-functions
-                              (,bind-list .next-method-call. ,req-args ,rest-arg
-                                ,@(cdddr lmf-params))
-                            ,@inner-decls
-                            ,@body-sans-decls))))
+                                      lambda-list)))
+             (fmf `(,@(cond (*method-name*
+                             ;; function name
+                             (list 'named-lambda `(fast-method ,@*method-name*)))
+                            (t '(lambda)))
+                     ;; The lambda-list of the FMF
+                     (.pv. .next-method-call. ,@fmf-lambda-list)
+                     ;; body of the function
+                     (declare (ignorable .pv. .next-method-call.)
+                              (disable-package-locks pv-env-environment))
+                     ,@outer-decls
+                     (symbol-macrolet ((pv-env-environment default))
+                       (fast-lexical-method-functions
+                           (,bind-list .next-method-call. ,req-args ,rest-arg
+                             ,@(cdddr lmf-params))
+                         ,@inner-decls
+                         ,@body-sans-decls)))))
+        (method-initargs-form fmf initargs)))))
+
+;;; INITARGS and the :FUNCTION of the fast function FMF makes
+(defun method-initargs-form (fmf initargs)
+  `(list* :function
+          (let* ((fmf ,fmf)
                  (mf (%make-method-function fmf)))
             (setf (%funcallable-instance-fun mf)
                   (method-function-from-fast-function fmf ',(getf initargs 'plist)))
             mf)
-          ',initargs)))))
+          ',initargs))
 
 ;;; Use arrays and hash tables and the fngen stuff to make this much
 ;;; better. It doesn't really matter, though, because a function
