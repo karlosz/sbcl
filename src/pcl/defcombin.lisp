@@ -106,7 +106,8 @@
   (let ((info (make-method-combination-info
                :lambda-list '(&optional (order :most-specific-first))
                :source-location source-location
-               :constructor (lambda (options)
+               :constructor (template-lambda (short-method-combination-constructor)
+                                (type-name operator ioa source-location doc) (options)
                               (short-combine-methods type-name options operator ioa source-location doc))))
         (old-info (gethash type-name **method-combinations**)))
     (flet ((frobber (mc)

@@ -95,7 +95,7 @@
                      (methods (compute-applicable-methods-using-types gf types)))
                 (null (cdr methods))))
         (setf (slot-accessor-function slotd type)
-              (lambda (&rest args)
+              (template-lambda (initial-slot-accessor) (slotd type gf) (&rest args)
                 (declare (dynamic-extent args))
                 ;; FIXME: a tiny amount of wasted SLOT-ACCESSOR-STD-P
                 ;; work here (see KLUDGE comment above).
@@ -804,7 +804,7 @@
        ;; which seems to have been the goal. We're also compiling:
        ;;  (LAMBDA () (SB-PCL::FAST-MAKE-INSTANCE #<STRUCTURE-CLASS THING>))
        ;; So maybe we can figure out how to bundle two lambdas together?
-       (lambda ()
+       (template-lambda (defstruct-allocation) (class) ()
          (let* ((dd (layout-dd (class-wrapper class)))
                 (f (%make-structure-instance-allocator dd nil nil)))
            (if (functionp f)

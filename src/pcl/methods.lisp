@@ -788,7 +788,7 @@
     (method-plist-value (car methods) :constant-value)))
 
 (defun default-secondary-dispatch-function (generic-function)
-  (lambda (&rest args)
+  (template-lambda (default-secondary-dispatch) (generic-function) (&rest args)
     (let ((methods (compute-applicable-methods generic-function args)))
       (if methods
           (let ((emf (get-effective-method-function generic-function
@@ -1589,16 +1589,16 @@
          (update-all-c-a-m-gf-info gf))
        (cond ((eq gf (load-time-value #'slot-value-using-class t))
               (update-slot-value-gf-info gf 'reader)
-              #'slot-value-using-class-dfun)
+              (!global-function slot-value-using-class-dfun))
              ((eq gf (load-time-value #'(setf slot-value-using-class) t))
               (update-slot-value-gf-info gf 'writer)
-              #'setf-slot-value-using-class-dfun)
+              (!global-function setf-slot-value-using-class-dfun))
              ((eq gf (load-time-value #'slot-boundp-using-class t))
               (update-slot-value-gf-info gf 'boundp)
-              #'slot-boundp-using-class-dfun)
+              (!global-function slot-boundp-using-class-dfun))
              ((eq gf (load-time-value #'slot-makunbound-using-class t))
               (update-slot-value-gf-info gf 'makunbound)
-              #'slot-makunbound-using-class-dfun)
+              (!global-function slot-makunbound-using-class-dfun))
              ;; KLUDGE: PRINT-OBJECT is not a special-case in the sense
              ;; of having a desperately special discriminating function.
              ;; However, it is important that the machinery for printing

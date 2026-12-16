@@ -85,6 +85,18 @@
   (setf (%funcallable-instance-fun fin) new-value))
 
 
+;;; A closure that the host braid will record, so that genesis can make
+;;; it: of a function found by a key, and that may close over VARS.  NAME
+;;; is the key, a list that is not a function name, or a symbol that names
+;;; the function, whose key is (NAME).
+(defmacro template-lambda (name (&rest vars) lambda-list &body body)
+  (declare (ignore vars))
+  `(,@(if (symbolp name) `(named-lambda ,name) '(lambda)) ,lambda-list
+    ,@body))
+;;; #'NAME, which genesis will write
+(defmacro !global-function (name)
+  `#',name)
+
 ;;; When given a funcallable instance, SET-FUN-NAME *must* side-effect
 ;;; that FIN to give it the name. When given any other kind of
 ;;; function SET-FUN-NAME is allowed to return a new function which is

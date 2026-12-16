@@ -362,10 +362,10 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
 (defun accessor-miss-function (gf dfun-info)
   (ecase (dfun-info-accessor-type dfun-info)
     ((reader boundp makunbound)
-     (lambda (arg)
+     (template-lambda (accessor-miss :reader) (gf dfun-info) (arg)
        (accessor-miss gf nil arg dfun-info)))
     (writer
-     (lambda (new arg)
+     (template-lambda (accessor-miss :writer) (gf dfun-info) (new arg)
        (accessor-miss gf new arg dfun-info)))))
 
 (declaim (sb-ext:freeze-type dfun-info))
@@ -457,7 +457,7 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
            (funcall (get-dfun-constructor 'emit-checking metatypes applyp)
                     cache
                     function
-                    (lambda (&rest args)
+                    (template-lambda (checking-miss) (generic-function dfun-info) (&rest args)
                       (checking-miss generic-function args dfun-info)))
            cache
            dfun-info)))))
@@ -467,7 +467,7 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
       (get-generic-fun-info generic-function)
     (declare (ignore nreq applyp nkeys))
     (if (every (lambda (mt) (eq mt t)) metatypes)
-        (values (lambda (&rest args)
+        (values (template-lambda (default-method-only-dfun) (function) (&rest args)
                   (invoke-emf function args))
                 nil (default-method-only-dfun-info))
         (let ((cache (make-final-ordinary-dfun-cache
@@ -509,7 +509,7 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
       (values
        (funcall (get-dfun-constructor 'emit-caching metatypes applyp)
                 cache
-                (lambda (&rest args)
+                (template-lambda (caching-miss) (generic-function dfun-info) (&rest args)
                   (caching-miss generic-function args dfun-info)))
        cache
        dfun-info))))
@@ -581,7 +581,7 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
       (values
        (funcall (get-dfun-constructor 'emit-constant-value metatypes)
                 cache
-                (lambda (&rest args)
+                (template-lambda (constant-value-miss) (generic-function dfun-info) (&rest args)
                   (constant-value-miss generic-function args dfun-info)))
        cache
        dfun-info))))
@@ -738,7 +738,8 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
 (defvar *early-p* nil)
 
 (defun make-initial-dfun (gf)
-  (let ((initial-dfun #'(lambda (&rest args) (initial-dfun gf args))))
+  (let ((initial-dfun
+          (template-lambda (initial-dfun) (gf) (&rest args) (initial-dfun gf args))))
     (multiple-value-bind (dfun cache info)
         (if (eq **boot-state** 'complete)
             (values initial-dfun nil (initial-dfun-info))
@@ -867,8 +868,8 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
         specls all-same-p)
     (cond ((null methods)
            (values
-            #'(lambda (&rest args)
-                (call-no-applicable-method gf args))
+            (template-lambda (no-methods-dfun) (gf) (&rest args)
+              (call-no-applicable-method gf args))
             nil
             (no-methods-dfun-info)))
           ((setq type (final-accessor-dfun-type gf))
@@ -1642,7 +1643,7 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
   (if (null methods)
       (lambda (method-alist wrappers)
         (declare (ignore method-alist wrappers))
-        (lambda (&rest args)
+        (template-lambda (no-applicable-method-emf) (gf) (&rest args)
           (call-no-applicable-method gf args)))
       (let* ((key (car methods))
              (cache
@@ -1690,7 +1691,7 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
          (if (null (compute-primary-methods gf combin methods))
              (lambda (method-alist wrappers)
                (declare (ignore method-alist wrappers))
-               (lambda (&rest args)
+               (template-lambda (no-primary-method-emf) (gf) (&rest args)
                  (call-no-primary-method gf args)))
              (let ((effective (maybe-wrap (compute-effective-method gf combin methods))))
                (make-effective-method-function1

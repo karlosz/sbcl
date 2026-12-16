@@ -653,13 +653,17 @@ bootstrapping.
     ,initargs-form
     (sb-c:source-location)))
 
-(defmacro make-method-function (method-lambda &environment env)
+;;; TEMPLATE, (NAME . VARIABLES), makes the fast function a TEMPLATE-LAMBDA
+;;; (low.lisp) that closes over VARIABLES.
+(defvar *method-function-template* nil)
+(defmacro make-method-function (method-lambda template &environment env)
   (binding* (((proto-gf proto-method)
               (prototypes-for-make-method-lambda nil))
              ((method-function-lambda initargs)
               (make-method-lambda proto-gf proto-method method-lambda env))) ; FIXME: coerce-to-lexenv?
-    (make-method-initargs-form
-     proto-gf proto-method method-function-lambda initargs env)))
+    (let ((*method-function-template* template))
+      (make-method-initargs-form
+       proto-gf proto-method method-function-lambda initargs env))))
 
 (defun real-make-method-initargs-form (proto-gf proto-method
                                        method-lambda initargs env)

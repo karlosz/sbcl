@@ -65,7 +65,7 @@
       (sb-sys:with-pinned-objects (fin)
         (setf (sb-vm::compact-fsc-instance-hash fin) 32-bit-hash)))
     (setf (%funcallable-instance-fun fin)
-          (lambda (&rest args)
+          (template-lambda (unset-funcallable-instance-function) (fin) (&rest args)
             (declare (ignore args))
             (error-no-implementation-function fin)))
     fin))
@@ -78,7 +78,7 @@
    (etypecase location
      (fixnum
       (if fsc-p
-          (lambda (instance)
+          (template-lambda (reader :fsc) (location slot-name) (instance)
             (check-obsolete-instance instance)
             (let ((value (clos-slots-ref (fsc-instance-slots instance)
                                          location)))
@@ -86,7 +86,7 @@
                   (values
                    (slot-unbound (class-of instance) instance slot-name))
                   value)))
-          (lambda (instance)
+          (template-lambda (reader :std) (location slot-name) (instance)
             (check-obsolete-instance instance)
             (let ((value (clos-slots-ref (std-instance-slots instance)
                                          location)))
@@ -95,14 +95,14 @@
                    (slot-unbound (class-of instance) instance slot-name))
                   value)))))
      (cons
-      (lambda (instance)
+      (template-lambda (reader :cell) (location slot-name) (instance)
         (check-obsolete-instance instance)
         (let ((value (cdr location)))
           (if (unbound-marker-p value)
               (values (slot-unbound (class-of instance) instance slot-name))
               value))))
      (null
-      (lambda (instance)
+      (template-lambda (reader :none) (slotd) (instance)
         (declare (ignore instance))
         (instance-structure-protocol-error slotd 'slot-value-using-class))))
    `(reader ,slot-name)))
@@ -118,41 +118,41 @@
                        (fixnum
                         (if fsc-p
                             (if safe-p
-                                (lambda (nv instance)
+                                (template-lambda (writer :fsc-checked) (location) (nv instance)
                                   (setf (clos-slots-ref (fsc-instance-slots instance)
                                                         location)
                                         nv))
-                                (lambda (nv instance)
+                                (template-lambda (writer :fsc) (location) (nv instance)
                                   (check-obsolete-instance instance)
                                   (setf (clos-slots-ref (fsc-instance-slots instance)
                                                         location)
                                         nv)))
                             (if safe-p
-                                (lambda (nv instance)
+                                (template-lambda (writer :std-checked) (location) (nv instance)
                                   (setf (clos-slots-ref (std-instance-slots instance)
                                                         location)
                                         nv))
-                                (lambda (nv instance)
+                                (template-lambda (writer :std) (location) (nv instance)
                                   (check-obsolete-instance instance)
                                   (setf (clos-slots-ref (std-instance-slots instance)
                                                         location)
                                         nv)))))
                        (cons
                         (if safe-p
-                            (lambda (nv instance)
+                            (template-lambda (writer :cell-checked) (location) (nv instance)
                               (declare (ignore instance))
                               (setf (cdr location) nv))
-                            (lambda (nv instance)
+                            (template-lambda (writer :cell) (location) (nv instance)
                               (check-obsolete-instance instance)
                               (setf (cdr location) nv))))
                        (null
-                        (lambda (nv instance)
+                        (template-lambda (writer :none) (slotd) (nv instance)
                           (declare (ignore nv instance))
                           (instance-structure-protocol-error
                            slotd
                            '(setf slot-value-using-class))))))
          (checking-fun (when safe-p
-                         (lambda (new-value instance)
+                         (template-lambda (writer :checking) (orig-wrapper info slot-name writer-fun) (new-value instance)
                            ;; If we have a TYPE-CHECK-FUNCTION, call it.
                            (let* (;; Note that the class of INSTANCE here is not
                                   ;; neccessarily the SLOT-DEFINITION-CLASS of
@@ -182,19 +182,19 @@
   (set-fun-name
    (etypecase location
      (fixnum (if fsc-p
-                 (lambda (instance)
+                 (template-lambda (boundp :fsc) (location) (instance)
                    (check-obsolete-instance instance)
                    (not (unbound-marker-p (clos-slots-ref (fsc-instance-slots instance)
                                                           location))))
-                 (lambda (instance)
+                 (template-lambda (boundp :std) (location) (instance)
                    (check-obsolete-instance instance)
                    (not (unbound-marker-p (clos-slots-ref (std-instance-slots instance)
                                                           location))))))
-     (cons (lambda (instance)
+     (cons (template-lambda (boundp :cell) (location) (instance)
              (check-obsolete-instance instance)
              (not (unbound-marker-p (cdr location)))))
      (null
-      (lambda (instance)
+      (template-lambda (boundp :none) (slotd) (instance)
         (declare (ignore instance))
         (instance-structure-protocol-error slotd 'slot-boundp-using-class))))
    `(boundp ,slot-name)))
@@ -204,22 +204,22 @@
   (set-fun-name
    (etypecase location
      (fixnum (if fsc-p
-                 (lambda (instance)
+                 (template-lambda (makunbound :fsc) (location) (instance)
                    (check-obsolete-instance instance)
                    (setf (clos-slots-ref (fsc-instance-slots instance) location)
                          +slot-unbound+)
                    instance)
-                 (lambda (instance)
+                 (template-lambda (makunbound :std) (location) (instance)
                    (check-obsolete-instance instance)
                    (setf (clos-slots-ref (std-instance-slots instance) location)
                          +slot-unbound+)
                    instance)))
-     (cons (lambda (instance)
+     (cons (template-lambda (makunbound :cell) (location) (instance)
              (check-obsolete-instance instance)
              (setf (cdr location) +slot-unbound+)
              instance))
      (null
-      (lambda (instance)
+      (template-lambda (makunbound :none) (slotd) (instance)
         (declare (ignore instance))
         (instance-structure-protocol-error slotd 'slot-makunbound-using-class))))
    `(makunbound ,slot-name)))

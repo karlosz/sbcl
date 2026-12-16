@@ -87,14 +87,14 @@
 
 (defun slot-missing-info (class slot-name)
   (make-slot-info
-   :reader (lambda (object)
+   :reader (template-lambda (slot-missing :reader) (class slot-name) (object)
              (values (slot-missing class object slot-name 'slot-value)))
-   :boundp (lambda (object)
+   :boundp (template-lambda (slot-missing :boundp) (class slot-name) (object)
              (and (slot-missing class object slot-name 'slot-boundp) t))
-   :writer (lambda (new-value object)
+   :writer (template-lambda (slot-missing :writer) (class slot-name) (new-value object)
              (slot-missing class object slot-name 'setf new-value)
              new-value)
-   :makunbound (lambda (object)
+   :makunbound (template-lambda (slot-missing :makunbound) (class slot-name) (object)
                  (slot-missing class object slot-name 'slot-makunbound)
                  object)))
 
@@ -794,7 +794,10 @@
                                   (if call-next-method-p
                                       req-args
                                       lambda-list)))
-             (fmf `(,@(cond (*method-name*
+             (fmf `(,@(cond (*method-function-template*
+                             `(template-lambda ,(car *method-function-template*)
+                                               ,(cdr *method-function-template*)))
+                            (*method-name*
                              ;; function name
                              (list 'named-lambda `(fast-method ,@*method-name*)))
                             (t '(lambda)))
@@ -834,7 +837,7 @@
          (pv-table (when snl
                      (intern-pv-table :slot-name-lists snl))))
     (setq method-function
-          (lambda (method-args next-methods)
+          (template-lambda (method-function-from-fast-function) (pv-table fmf) (method-args next-methods)
             (let* ((pv (when pv-table
                          (get-pv method-args pv-table)))
                    (nm (car next-methods))
