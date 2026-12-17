@@ -15,14 +15,7 @@
 ;;; Forward declarations
 
 (defun make-system-hash-table (&rest args)
-  (let ((args (copy-list args)))
-    (remf args :weakness)
-    (remf args :synchronized)
-    (let ((hash-fun (getf args :hash-function)))
-      (when hash-fun
-        (assert (eq (getf args :test) 'eq))
-        (remf args :hash-function)))
-    (apply 'make-hash-table args)))
+  (apply #'make-hash-table args))
 
 (defun %hash-table-alist (hash-table &aux result)
   (maphash (lambda (key value) (push (cons key value) result))

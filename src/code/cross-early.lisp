@@ -48,6 +48,12 @@
 
 (defgeneric sb-xc:make-load-form (obj &optional env))
 
+(defun sb-xc:make-hash-table (&rest args)
+  (let ((args (copy-list args)))
+    (remf args :weakness)
+    (remf args :synchronized)
+    (apply #'cl:make-hash-table args)))
+
 ;;; Restore normalcy of MOD and RATIONAL as type specifiers.
 (deftype mod (n) `(integer 0 ,(1- n)))
 (deftype rational (&optional low high) `(cl:rational ,low ,high))

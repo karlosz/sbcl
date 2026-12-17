@@ -165,6 +165,7 @@
     ;;
     "SXHASH" ; must package-qualify if you mean CL:SXHASH
     "UNION" ; whose order differs between hosts
+    "MAKE-HASH-TABLE" ; for options the host may lack
     ;;
     "BYTE" "BYTE-POSITION" "BYTE-SIZE"
     "DPB" "LDB" "LDB-TEST"
