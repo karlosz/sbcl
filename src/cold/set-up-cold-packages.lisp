@@ -164,6 +164,7 @@
     "PHASE" "RATIONALIZE" "SIN" "SINH" "SQRT" "TAN" "TANH"
     ;;
     "SXHASH" ; must package-qualify if you mean CL:SXHASH
+    "MAKE-HASH-TABLE" ; for options the host may lack
     ;;
     "BYTE" "BYTE-POSITION" "BYTE-SIZE"
     "DPB" "LDB" "LDB-TEST"
