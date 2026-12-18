@@ -3329,6 +3329,19 @@
                                      (def))))))))
       (assert (search (format nil "; ==>~%;   (THE FIXNUM \"froq\")") output)))))
 
+;;; A malformed DEFUN is reported once, when its %DEFUN call is compiled.
+(with-test (:name :malformed-defun-reported-once)
+  (dolist (definition '((defun malformed-froq (x) (declare . 3) x)
+                        (defun malformed-froq (&key (x 1 2 3))
+                          (declare (dynamic-extent x))
+                          x)))
+    (let ((output (get-output-stream-string
+                   (nth-value 2 (ctu:file-compile (list definition))))))
+      (assert (= (loop for start = 0 then (1+ pos)
+                       for pos = (search "caught ERROR" output :start2 start)
+                       while pos count t)
+                 1)))))
+
 ;;; SB-MANUAL:@UNDERSTANDING-COMPILER-DIAGNOSTICS
 (with-test (:name :processing-path-and-actual-source-form-in-warnings-example)
   (let ((error-output

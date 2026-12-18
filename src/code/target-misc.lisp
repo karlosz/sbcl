@@ -151,17 +151,37 @@ the file system."
     (setf (info :source-location :variable var) source-location))
   var)
 
+;;; Return what compiling the DEFUN of NAME as FUN would have given %DEFUN:
+;;; the inline expansion, the extra info, and the keyword specialization,
+;;; which an interpreted DEFUN records for compiled callers.
+#+(or sb-eval sb-fasteval)
+(defun interpreted-defun-info (name fun snippet)
+  (binding* (((lambda-list forms decls)
+              (sb-c::parse-defun-lambda (function-lambda-expression fun)))
+             (env #+sb-eval (sb-eval::env-native-lexenv (sb-eval::interpreted-function-env fun))
+                  #+sb-fasteval (sb-interpreter::interpreted-function-env fun))
+             ((inline-lambda extra-info)
+              (sb-c::defun-metadata name lambda-list forms decls snippet env)))
+    (values inline-lambda extra-info
+            (and (not (or inline-lambda snippet
+                          (info :function :source-transform name)
+                          (eq (info :function :inlinep name) 'notinline)))
+                 (keyword-specialized-xep-p
+                  (multiple-value-call #'list (parse-lambda-list lambda-list))
+                  name env decls)))))
+
 (defun %defun (name def &optional inline-lambda extra-info)
   (declare (type function def))
   ;; should've been checked by DEFMACRO DEFUN
   (aver (legal-fun-name-p name))
   #+(or sb-eval sb-fasteval)
-  (when (typep def 'interpreted-function)
-    (let ((specialization
-            (interpreted-defun-specialization name def inline-lambda extra-info)))
+  (when (and (typep def 'interpreted-function) (not inline-lambda) (symbolp extra-info))
+    (multiple-value-bind (inline extra specialization)
+        (interpreted-defun-info name def extra-info)
       (when specialization
         (return-from %defun
-          (%defun-specialized-xep name def nil specialization extra-info)))))
+          (%defun-specialized-xep name def nil specialization extra)))
+      (setq inline-lambda inline extra-info extra)))
   ;; If a warning handler decides to disallow this redefinition
   ;; by nonlocally exiting, then we'll skip the rest of this stuff.
   (when (and (fboundp name)

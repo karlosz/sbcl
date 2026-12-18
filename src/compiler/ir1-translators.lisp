@@ -795,83 +795,93 @@ Return VALUE without evaluating it."
 
 ;;; DEFUN expands into a call to %DEFUN, which the evaluators just call.
 ;;; The compiler decides here whether NAME gets a global definition and a
-;;; specialized XEP. Block compilation with entry points gives the other
-;;; functions no global definition, which makes them local to the block.
-(defun transform-defun (form name lambda inline-lambda extra-info env)
-  #+sb-xc-host (declare (ignore env))
-  (let* ((compilation *compilation*)
-         (block-compile-p (eq (block-compile compilation) t))
-         (entry-points (entry-points compilation)))
-    (when (and block-compile-p entry-points
-               (not (member name entry-points :test #'equal)))
-      (return-from transform-defun `(progn (%refless-defun ,lambda) ',name)))
-    (destructuring-bind (lambda-list lambda-for-defun &rest body) (cdr lambda)
-      (declare (ignore lambda-for-defun))
-      (binding* ((top-level-p (equal (first body) '(declare (top-level-form))))
-                 ;; Whether COMPILE-FILE processes the DEFUN at top level.
-                 (compile-time-p (and top-level-p (producing-fasl-file)))
-                 ((forms decls doc) (parse-body (if top-level-p (rest body) body) t))
-                 (ll-parts (multiple-value-call #'list (parse-lambda-list lambda-list)))
-                 (specialization
-                  (and (not (or inline-lambda
-                                (info :function :source-transform name)
-                                (eq (info :function :inlinep name) 'notinline)))
-                       (or #-sb-xc-host
-                           (and (not (keywordp extra-info)) ; a DEFSTRUCT snippet
-                                (sb-impl::keyword-specialized-xep-p ll-parts name env decls))
-                           (and (not (info :function :info name))
-                                (not block-compile-p)
-                                (unboxed-specialized-xep-for-type-p ll-parts name)))))
-                 (specialized-name (when specialization
-                                     `(specialized-xep ,name ,@specialization)))
-                 (existing (fname-has-specialized-xep-p name))
-                 ;; Clearing the old specialization below keeps %DEFUN from
-                 ;; installing this stub when loading into this image.
-                 (stub (when (and compile-time-p existing
-                                  (not (equal existing specialization)))
-                         (let ((existing-name `(specialized-xep ,name ,@existing)))
-                           `(when (fboundp ',existing-name)
-                              (setf (fdefinition ',existing-name)
-                                    ,(sb-impl::stub-lexpr-for-specialized-name
-                                      existing-name))))))
-                 (definition
-                  (cond #-sb-xc-host
-                        ((eq (car specialization) '&key)
-                         (sb-impl::keyword-to-boa-defun name lambda-list ll-parts specialized-name
-                                                        decls doc forms top-level-p extra-info))
-                        (specialization
-                         `(let ((xep (lambda ,lambda-list
-                                       (declare (lambda-for-defun ,specialized-name))
-                                       ,@(cdddr lambda))))
-                            (sb-impl::%defun-specialized-xep
-                             ',name
-                             #'(lambda ,lambda-list
-                                 (declare (lambda-for-defun ,name))
-                                 ,@(when top-level-p '((declare (top-level-form))))
-                                 (declare (muffle-conditions compiler-note))
-                                 ,@(when doc (list doc))
-                                 (multiple-value-prog1 (funcall xep ,@lambda-list)
-                                   ;; Avoid tail calls for unboxed returns.
-                                   (values)))
-                             xep
-                             ',specialization
-                             ,@(when extra-info `(,extra-info)))))
-                        (t form))))
-        #+sb-xc-host (declare (ignore forms decls))
-        ;; What DEFUN's (EVAL-WHEN (:COMPILE-TOPLEVEL) ...) would do.
-        (when compile-time-p
-          (set-fname-specialized-xep-name name specialized-name))
-        (if stub `(progn ,stub ,definition) definition)))))
+;;; specialized XEP, and what %DEFUN stores with it. Block compilation
+;;; with entry points gives the other functions no global definition,
+;;; which makes them local to the block.
+(defun transform-defun (form name lambda snippet env)
+  (binding* (((lambda-list forms decls doc top-level-p) (parse-defun-lambda lambda))
+             ;; Whether COMPILE-FILE processes the DEFUN at top level.
+             (compile-time-p (and top-level-p (producing-fasl-file)))
+             ((inline-lambda extra-info)
+              (defun-metadata name lambda-list forms decls snippet env))
+             (compilation *compilation*)
+             (block-compile-p (eq (block-compile compilation) t))
+             (entry-point-p (let ((entry-points (entry-points compilation)))
+                              (not (and block-compile-p entry-points
+                                        (not (member name entry-points :test #'equal))))))
+             (ll-parts (multiple-value-call #'list (parse-lambda-list lambda-list)))
+             (specialization
+              (and entry-point-p
+                   (not (or inline-lambda
+                            (info :function :source-transform name)
+                            (eq (info :function :inlinep name) 'notinline)))
+                   (or #-sb-xc-host
+                       (and (not snippet)
+                            (sb-impl::keyword-specialized-xep-p ll-parts name env decls))
+                       (and (not (info :function :info name))
+                            (not block-compile-p)
+                            (unboxed-specialized-xep-for-type-p ll-parts name)))))
+             (specialized-name (when specialization
+                                 `(specialized-xep ,name ,@specialization)))
+             (existing (fname-has-specialized-xep-p name))
+             ;; Clearing the old specialization below keeps %DEFUN from
+             ;; installing this stub when loading into this image.
+             (stub (when (and compile-time-p entry-point-p existing
+                              (not (equal existing specialization)))
+                     (let ((existing-name `(specialized-xep ,name ,@existing)))
+                       `(when (fboundp ',existing-name)
+                          (setf (fdefinition ',existing-name)
+                                ,(sb-impl::stub-lexpr-for-specialized-name
+                                  existing-name))))))
+             (extra-info-form (if (consp extra-info) `',extra-info extra-info))
+             (definition
+              (cond ((not entry-point-p)
+                     `(progn (%refless-defun ,lambda) ',name))
+                    #-sb-xc-host
+                    ((eq (car specialization) '&key)
+                     (sb-impl::keyword-to-boa-defun name lambda-list ll-parts specialized-name
+                                                    decls doc forms top-level-p
+                                                    extra-info-form))
+                    (specialization
+                     `(let ((xep (lambda ,lambda-list
+                                   (declare (lambda-for-defun ,specialized-name))
+                                   ,@(cdddr lambda))))
+                        (sb-impl::%defun-specialized-xep
+                         ',name
+                         #'(lambda ,lambda-list
+                             (declare (lambda-for-defun ,name))
+                             ,@(when top-level-p '((declare (top-level-form))))
+                             (declare (muffle-conditions compiler-note))
+                             ,@(when doc (list doc))
+                             (multiple-value-prog1 (funcall xep ,@lambda-list)
+                               ;; Avoid tail calls for unboxed returns.
+                               (values)))
+                         xep
+                         ',specialization
+                         ,@(when extra-info `(,extra-info-form)))))
+                    ((or inline-lambda (not (eq extra-info snippet)))
+                     `(sb-impl::%defun ',name ,(third form)
+                                       ,(when inline-lambda `',inline-lambda)
+                                       ,@(when extra-info `(,extra-info-form))))
+                    (t form))))
+    ;; Calls later in the file use the new specialization.
+    (when (and compile-time-p entry-point-p)
+      (set-fname-specialized-xep-name name specialized-name))
+    (if stub `(progn ,stub ,definition) definition)))
 
 ;;; A compiler macro rather than a source transform, so that messages
 ;;; about the definition show its forms, as for a macroexpansion.
 (defun %defun-compiler-macro (form env)
-  (destructuring-bind (&optional name def inline-lambda extra-info &rest more) (cdr form)
+  (destructuring-bind (&optional name def inline-lambda snippet &rest more) (cdr form)
+    ;; Leave alone the calls this returns, which have their inline
+    ;; expansion or DX arguments.
     (if (and (null more)
+             (not inline-lambda)
+             (symbolp snippet)
              (typep name '(cons (eql quote) (cons t null)))
              (typep def '(cons (eql function) (cons (cons (eql lambda) (cons list cons)) null)))
              (equal (third (second def)) `(declare (lambda-for-defun ,(second name)))))
-        (transform-defun form (second name) (second def) inline-lambda extra-info env)
+        (transform-defun form (second name) (second def) snippet env)
         form)))
 (setf (info :function :compiler-macro-function 'sb-impl::%defun) #'%defun-compiler-macro)
 

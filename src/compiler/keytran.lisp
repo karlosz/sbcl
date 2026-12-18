@@ -426,22 +426,6 @@
                     ;; The result of the predicate is (&KEY n-required key1 ... keyN)
                     `(&key ,nreq ,@(keywords)))))))))
 
-;;; An interpreted DEFUN gets no specialized XEP, but records the keyword
-;;; specialization a compiled one would get, for compiled callers to use.
-#+(or sb-eval sb-fasteval)
-(defun interpreted-defun-specialization (name fun inline-lambda extra-info)
-  (and (not (or inline-lambda
-                (keywordp extra-info) ; a DEFSTRUCT snippet
-                (info :function :source-transform name)
-                (eq (info :function :inlinep name) 'notinline)))
-       (destructuring-bind (lambda-list &rest body) (cdr (function-lambda-expression fun))
-         (keyword-specialized-xep-p (multiple-value-call #'list (parse-lambda-list lambda-list))
-                                    name
-                                    #+sb-eval (sb-eval::env-native-lexenv
-                                               (sb-eval::interpreted-function-env fun))
-                                    #+sb-fasteval (sb-interpreter::interpreted-function-env fun)
-                                    (nth-value 1 (parse-body body t))))))
-
 ;;; Redirect a positionalized keyword-accepting XEP back to its normal name.
 ;;; This is for ENCAPSULATE and/or redefinition. Callers which have already been
 ;;; compiled to use the specialized XEP go through this trampoline which spreads the

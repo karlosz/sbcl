@@ -1398,6 +1398,111 @@
         (*current-path* (optional-dispatch-source-path dispatcher)))
     (force (nth n (optional-dispatch-entry-points dispatcher)))))
 
+;;; Should we save the inline expansion of the function named NAME?
+(defun save-inline-expansion-p (name)
+  (or
+   ;; the normal reason for saving the inline expansion
+   (let ((inlinep (info :function :inlinep name)))
+     (member inlinep '(inline maybe-inline)))
+   ;; another reason for saving the inline expansion: If the
+   ;; ANSI-recommended idiom
+   ;;   (DECLAIM (INLINE FOO))
+   ;;   (DEFUN FOO ..)
+   ;;   (DECLAIM (NOTINLINE FOO))
+   ;; has been used, and then we later do another
+   ;;   (DEFUN FOO ..)
+   ;; without a preceding
+   ;;   (DECLAIM (INLINE FOO))
+   ;; what should we do with the old inline expansion when we see the
+   ;; new DEFUN? Overwriting it with the new definition seems like
+   ;; the only unsurprising choice.
+   (nth-value 1 (fun-name-inline-expansion name))))
+
+(defun extract-dx-args (lambda-list decl-forms)
+  (let (dx-decls)
+    (dolist (form decl-forms)
+      (dolist (expr (cdr form))
+        (when (typep expr '(cons (eql dynamic-extent)))
+          (setf dx-decls (union dx-decls (cdr expr))))))
+    (unless dx-decls
+      (return-from extract-dx-args nil))
+    ;; TODO: in addition to ":SILENT T" supressing warnings, PARSE-LAMBDA-LIST
+    ;; needs to allow :CONDITION-CLASS = NIL to ask that no errors be signaled.
+    ;; An indicator can be returned so that at worst the code below does nothing.
+    (multiple-value-bind (llks required optional rest key aux)
+        (parse-lambda-list lambda-list :silent t)
+      (declare (ignore llks rest))
+      ;; We enforce uniqueness of the symbols in the union of REQUIRED,
+      ;; OPTIONAL, REST, KEY (including any supplied-p variables),
+      ;; but there may be an AUX binding shadowing a lambda binding.
+      ;; This affects something like:
+      ;;  (LAMBDA (X &AUX (X (MAKE-FOO X))) (DECLARE (DYNAMIC-EXTENT X))
+      ;; in which the decl does not pertain to argument X.
+      (let ((arg-index 0) caller-dxable)
+        (labels ((examine (sym dx-note)
+                   (when (and (member sym dx-decls) (not (shadowed-p sym)))
+                     (push dx-note caller-dxable))
+                   (incf arg-index))
+                 (shadowed-p (sym)
+                   (dolist (binding aux)
+                     (when (eq (if (listp binding) (car binding) binding) sym)
+                       (return t)))))
+          (dolist (spec required)
+            (examine spec arg-index))
+          (dolist (spec optional)
+            (examine (if (listp spec) (car spec) spec) arg-index))
+          (dolist (spec key)
+            (multiple-value-bind (keyword var) (parse-key-arg-spec spec)
+              (examine var keyword))))
+        (nreverse caller-dxable)))))
+
+;;; Return the lambda list, body forms, declarations and doc string of
+;;; LAMBDA, the lambda of a DEFUN, leaving out what DEFUN declares, and
+;;; whether the DEFUN is a top-level form.
+(defun parse-defun-lambda (lambda)
+  (destructuring-bind (lambda-list &rest body) (cdr lambda)
+    (multiple-value-bind (forms decls doc) (parse-body body t)
+      (flet ((defun-decl-p (spec)
+               (typep spec '(cons (member lambda-for-defun top-level-form)))))
+        (values lambda-list
+                forms
+                (loop for decl in decls
+                      for specs = (cdr decl)
+                      if (notany #'defun-decl-p specs)
+                        collect decl
+                      else if (notevery #'defun-decl-p specs)
+                        collect `(declare ,@(remove-if #'defun-decl-p specs)))
+                doc
+                (loop for decl in decls
+                      thereis (member '(top-level-form) (cdr decl) :test #'equal)))))))
+
+;;; Return the inline expansion and the extra info for the DEFUN of NAME
+;;; in ENV, parsed by PARSE-DEFUN-LAMBDA. SNIPPET is the kind of function
+;;; DEFSTRUCT made, if it did.
+(defun defun-metadata (name lambda-list forms decls snippet env)
+  (values (when (and (not (member snippet '(:predicate :copier :accessor)))
+                     (save-inline-expansion-p name))
+            (let ((expansion (inline-syntactic-closure-lambda
+                              `(lambda ,lambda-list ,@decls ,@forms) env)))
+              (cond ((not expansion)
+                     (#+sb-xc-host warn #-sb-xc-host maybe-compiler-notify
+                      "lexical environment too hairy, can't inline DEFUN ~S" name)
+                     nil)
+                    ;; A constructor in the null lexenv needn't save it.
+                    ((and (eq snippet :constructor)
+                          (not (typep expansion '(cons (eql lambda-with-lexenv)))))
+                     nil)
+                    (t expansion))))
+          (or snippet (extract-dx-args lambda-list decls))))
+
+;;; The compile-time part of a top-level DEFUN of NAME as LAMBDA.
+(defun compile-time-defun (name lambda snippet)
+  (multiple-value-call #'%compiler-defun name t
+    ;; Compiling the %DEFUN call reports any errors in LAMBDA.
+    (handler-case (multiple-value-bind (lambda-list forms decls) (parse-defun-lambda lambda)
+                    (defun-metadata name lambda-list forms decls snippet *lexenv*))
+      (compiler-error () (return-from compile-time-defun)))))
+
 ;;; Store INLINE-LAMBDA as the inline expansion of NAME.
 ;;; EXTRA-INFO is either a keyword denoting that NAME pertains to
 ;;; an auto-generated defstruct function, or else it is the list of

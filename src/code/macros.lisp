@@ -47,64 +47,6 @@ tree structure resulting from the evaluation of EXPRESSION."
 
 ;;;; DEFUN
 
-;;; Should we save the inline expansion of the function named NAME?
-(defun save-inline-expansion-p (name)
-  (or
-   ;; the normal reason for saving the inline expansion
-   (let ((inlinep (info :function :inlinep name)))
-     (member inlinep '(inline maybe-inline)))
-   ;; another reason for saving the inline expansion: If the
-   ;; ANSI-recommended idiom
-   ;;   (DECLAIM (INLINE FOO))
-   ;;   (DEFUN FOO ..)
-   ;;   (DECLAIM (NOTINLINE FOO))
-   ;; has been used, and then we later do another
-   ;;   (DEFUN FOO ..)
-   ;; without a preceding
-   ;;   (DECLAIM (INLINE FOO))
-   ;; what should we do with the old inline expansion when we see the
-   ;; new DEFUN? Overwriting it with the new definition seems like
-   ;; the only unsurprising choice.
-   (nth-value 1 (fun-name-inline-expansion name))))
-
-(defun extract-dx-args (lambda-list decl-forms)
-  (let (dx-decls)
-    (dolist (form decl-forms)
-      (dolist (expr (cdr form))
-        (when (typep expr '(cons (eql dynamic-extent)))
-          (setf dx-decls (union dx-decls (cdr expr))))))
-    (unless dx-decls
-      (return-from extract-dx-args nil))
-    ;; TODO: in addition to ":SILENT T" supressing warnings, PARSE-LAMBDA-LIST
-    ;; needs to allow :CONDITION-CLASS = NIL to ask that no errors be signaled.
-    ;; An indicator can be returned so that at worst the code below does nothing.
-    (multiple-value-bind (llks required optional rest key aux)
-        (parse-lambda-list lambda-list :silent t)
-      (declare (ignore llks rest))
-      ;; We enforce uniqueness of the symbols in the union of REQUIRED,
-      ;; OPTIONAL, REST, KEY (including any supplied-p variables),
-      ;; but there may be an AUX binding shadowing a lambda binding.
-      ;; This affects something like:
-      ;;  (LAMBDA (X &AUX (X (MAKE-FOO X))) (DECLARE (DYNAMIC-EXTENT X))
-      ;; in which the decl does not pertain to argument X.
-      (let ((arg-index 0) caller-dxable)
-        (labels ((examine (sym dx-note)
-                   (when (and (member sym dx-decls) (not (shadowed-p sym)))
-                     (push dx-note caller-dxable))
-                   (incf arg-index))
-                 (shadowed-p (sym)
-                   (dolist (binding aux)
-                     (when (eq (if (listp binding) (car binding) binding) sym)
-                       (return t)))))
-          (dolist (spec required)
-            (examine spec arg-index))
-          (dolist (spec optional)
-            (examine (if (listp spec) (car spec) spec) arg-index))
-          (dolist (spec key)
-            (multiple-value-bind (keyword var) (parse-key-arg-spec spec)
-              (examine var keyword))))
-        (nreverse caller-dxable)))))
-
 ;;; Return a lambda expression which will be fbound to SPECIALIZED-NAME and which
 ;;; trampolines to the global -unspecialized- function. Caller will compile it either
 ;;; as part of compiling a DEFUN (when signatures don't match), or via COMPILE
@@ -125,73 +67,46 @@ tree structure resulting from the evaluation of EXPRESSION."
                          (optimize inhibit-warnings))
                 (funcall #',name ,@vars)))))))
 
-(flet ((defun-expander (env name lambda-list body snippet &optional source-form)
+(flet ((defun-expander (name lambda-list body snippet &optional source-form)
   (multiple-value-bind (forms decls doc) (parse-body body t)
     ;; Maybe kill docstring, but only under the cross-compiler.
     #+(and (not sb-doc) sb-xc-host) (setq doc nil)
-    (let* (;; stuff shared between LAMBDA and INLINE-LAMBDA and DEF
-           (lambda-guts `(,@decls (block ,(fun-name-block-name name) ,@forms)))
-           (lambda `(lambda ,lambda-list ,@lambda-guts))
-           (def `(lambda ,lambda-list
-                   (declare (sb-c::lambda-for-defun ,name))
-                   ,@(when *top-level-form-p* '((declare (sb-c::top-level-form))))
-                   ,@(when doc (list doc))
-                   ,@lambda-guts))
-           ;; DXABLE-ARGS and SNIPPET are mutually exclusive, so we can sleazily pass
-           ;; whichever exists (if either does) as one parameter to %DEFUN.
-           (extra-info (or snippet (extract-dx-args lambda-list decls)))
-           (inline-thing
-            (cond ((member snippet '(:predicate :copier :accessor)) nil)
-                  ;; If the defstruct snippet is :CONSTRUCTOR, we might have to store
-                  ;; a full inline expansion depending on the lexical environment.
-                  ((save-inline-expansion-p name)
-                  ;; we want to attempt to inline, so complain if we can't
-                   (cond ((sb-c:inline-syntactic-closure-lambda lambda env))
-                         (t
-                          (#+sb-xc-host warn
-                           #-sb-xc-host sb-c:maybe-compiler-notify
-                           "lexical environment too hairy, can't inline DEFUN ~S"
-                           name)
-                          nil))))))
-      (when (and (eq snippet :constructor)
-                 (not (typep inline-thing '(cons (eql sb-c:lambda-with-lexenv)))))
-        ;; constructor in null lexenv need not save the expansion
-        (setq inline-thing nil))
-      (when inline-thing
-        (setq inline-thing (list 'quote inline-thing)))
-      (when (and extra-info (not (keywordp extra-info)))
-        (setq extra-info (list 'quote extra-info)))
-      (let ((definition
-              `(%defun ',name #',def
-                       ,@(when (or inline-thing extra-info) `(,inline-thing))
-                       ,@(when extra-info `(,extra-info)))))
-        `(progn
-           (eval-when (:compile-toplevel)
-             (sb-c:%compiler-defun ',name t ,inline-thing ,extra-info))
-           ,(if source-form
-                `(sb-c::with-source-form ,source-form ,definition)
-                definition)
-           ;; This warning, if produced, comes after the DEFUN happens.
-           ;; When compiling, there's no real difference, but when interpreting,
-           ;; if there is a handler for style-warning that nonlocally exits,
-           ;; it's wrong to have skipped the DEFUN itself, since if there is no
-           ;; function, then the warning ought not to have been issued at all.
-           ,@(when (typep name '(cons (eql setf)))
-               `((eval-when (:compile-toplevel :execute)
-                   (sb-c::warn-if-setf-macro ',name))
-                 ',name))))))))
+    (let* ((lambda `(lambda ,lambda-list
+                      (declare (sb-c::lambda-for-defun ,name))
+                      ,@(when *top-level-form-p* '((declare (sb-c::top-level-form))))
+                      ,@(when doc (list doc))
+                      ,@decls
+                      (block ,(fun-name-block-name name) ,@forms)))
+           (definition
+            ;; The compiler adds the inline expansion and DX arguments.
+            `(%defun ',name #',lambda ,@(when snippet `(nil ,snippet)))))
+      `(progn
+         (eval-when (:compile-toplevel)
+           (sb-c::compile-time-defun ',name ',lambda ,snippet))
+         ,(if source-form
+              `(sb-c::with-source-form ,source-form ,definition)
+              definition)
+         ;; This warning, if produced, comes after the DEFUN happens.
+         ;; When compiling, there's no real difference, but when interpreting,
+         ;; if there is a handler for style-warning that nonlocally exits,
+         ;; it's wrong to have skipped the DEFUN itself, since if there is no
+         ;; function, then the warning ought not to have been issued at all.
+         ,@(when (typep name '(cons (eql setf)))
+             `((eval-when (:compile-toplevel :execute)
+                 (sb-c::warn-if-setf-macro ',name))
+               ',name)))))))
 
-  (sb-xc:defmacro defun (&environment env name lambda-list &body body)
+  (sb-xc:defmacro defun (name lambda-list &body body)
     "Define a function at top level."
     (check-designator name 'defun #'legal-fun-name-p "function name")
     #+sb-xc-host
     (unless (cl:symbol-package (fun-name-block-name name))
       (warn "DEFUN of uninterned function name ~S (tricky for GENESIS)" name))
-    (defun-expander env name lambda-list body nil))
+    (defun-expander name lambda-list body nil))
 
   ;; extended defun as used by defstruct
-  (sb-xc:defmacro sb-c:xdefun (&environment env name snippet source-form lambda-list &body body)
-    (defun-expander env name lambda-list body snippet source-form)))
+  (sb-xc:defmacro sb-c:xdefun (name snippet source-form lambda-list &body body)
+    (defun-expander name lambda-list body snippet source-form)))
 
 ;;;; DEFCONSTANT, DEFVAR and DEFPARAMETER
 
