@@ -144,6 +144,10 @@
                         (dispatch (%sexpr exp) env))))
                  (t
                   (compile-it))))
+          ;; The compiler gives DEFUN its specialized XEP.
+          ((and (eq fname 'sb-impl::%defun)
+                (eq sb-ext:*evaluator-mode* :compile))
+           (compile-it))
           (t ; Everything else: macros and functions.
            (multiple-value-bind (fn macro-p) (get-function (car exp) env)
              (if macro-p

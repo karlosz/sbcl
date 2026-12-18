@@ -3311,6 +3311,24 @@
     (assert (and (<= (length prefix) (length string))
                  (string= string prefix :end1 (length prefix))))))
 
+;;; The compiler's processing of a DEFUN shouldn't hide the actual source
+;;; form when a macro wrote the DEFUN.
+(with-test (:name :actual-source-form-in-warnings-from-macro-defun)
+  (dolist (definition '((defun key-froq (x &key y) (list x y (the fixnum "froq")))
+                        (progn (declaim (inline inline-froq))
+                               (defun inline-froq (x) (list x (the fixnum "froq"))))
+                        (defun dx-froq (x)
+                          (declare (dynamic-extent x))
+                          (list x (the fixnum "froq")))
+                        (defstruct (struct-froq (:constructor make-struct-froq ()))
+                          (x "froq" :type fixnum))))
+    (let ((output (get-output-stream-string
+                   (nth-value 2 (ctu:file-compile
+                                 ;; Copied, so that its forms have no source path
+                                 `((macrolet ((def () (copy-tree ',definition)))
+                                     (def))))))))
+      (assert (search (format nil "; ==>~%;   (THE FIXNUM \"froq\")") output)))))
+
 ;;; SB-MANUAL:@UNDERSTANDING-COMPILER-DIAGNOSTICS
 (with-test (:name :processing-path-and-actual-source-form-in-warnings-example)
   (let ((error-output

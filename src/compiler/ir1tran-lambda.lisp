@@ -1470,7 +1470,7 @@ is potentially harmful to any already-compiled callers using (SAFETY 0)."
 ;;; * a possibly empty list of dynamic extent arguments.
 ;;; The inline lambda will be NIL for a structure accessor, predicate, or copier
 ;;; since those can always be reconstructed from a defstruct description.
-(defun %compiler-defun (name compile-toplevel inline-lambda extra-info &optional specialization)
+(defun %compiler-defun (name compile-toplevel inline-lambda extra-info)
   (cond (compile-toplevel
          (let ((defined-fun nil))
            (with-single-package-locked-error
@@ -1492,7 +1492,4 @@ is potentially harmful to any already-compiled callers using (SAFETY 0)."
                (hashset-insert names name)))))
 
   (become-defined-fun-name name)
-  (when specialization
-    (set-fname-specialized-xep-name name `(specialized-xep ,name ,@specialization)))
-
   (values))

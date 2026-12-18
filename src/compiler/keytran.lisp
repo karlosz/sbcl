@@ -426,6 +426,22 @@
                     ;; The result of the predicate is (&KEY n-required key1 ... keyN)
                     `(&key ,nreq ,@(keywords)))))))))
 
+;;; An interpreted DEFUN gets no specialized XEP, but records the keyword
+;;; specialization a compiled one would get, for compiled callers to use.
+#+(or sb-eval sb-fasteval)
+(defun interpreted-defun-specialization (name fun inline-lambda extra-info)
+  (and (not (or inline-lambda
+                (keywordp extra-info) ; a DEFSTRUCT snippet
+                (info :function :source-transform name)
+                (eq (info :function :inlinep name) 'notinline)))
+       (destructuring-bind (lambda-list &rest body) (cdr (function-lambda-expression fun))
+         (keyword-specialized-xep-p (multiple-value-call #'list (parse-lambda-list lambda-list))
+                                    name
+                                    #+sb-eval (sb-eval::env-native-lexenv
+                                               (sb-eval::interpreted-function-env fun))
+                                    #+sb-fasteval (sb-interpreter::interpreted-function-env fun)
+                                    (nth-value 1 (parse-body body t))))))
+
 ;;; Redirect a positionalized keyword-accepting XEP back to its normal name.
 ;;; This is for ENCAPSULATE and/or redefinition. Callers which have already been
 ;;; compiled to use the specialized XEP go through this trampoline which spreads the
@@ -598,8 +614,7 @@
 ;;;   those argument locations; the callee only reads a slot when its mask bit
 ;;;   is 0, and the debugger guards those slots via POISONED-KEYWORD-XEP-VAR-P.
 (defun keyword-to-boa-defun (name lambda-list lambda-list-parts specialized-name decls doc
-                                  forms source-form &optional extra-info)
-  (declare (ignorable source-form))
+                                  forms top-level-p &optional extra-info)
   (destructuring-bind (llks req opt rest keys aux . ignore) lambda-list-parts
     (declare (ignore opt rest ignore))
     (let* ((nkeys (length keys))
@@ -699,12 +714,11 @@
                   (lambda (,@req ,@masks ,@kwd-params)
                     (declare (sb-c::lambda-for-defun ,specialized-name))
                     ,@lambda-decls
-                    ;(declare (sb-c::source-form ,source-form))
                     (,bind (,@(mapcar (lambda (x) `(,x (truly-the fixnum ,x))) masks)
                             ,@defaulting-forms
                             ,@aux)
                       ,@(when var-decls (list var-decls))
-                      (block ,(fun-name-block-name name) ,@forms)))))
+                      ,@forms))))
              ;; if an FTYPE was proclaimed, this muffle is needed to silence two warnings
              ;; "The definition doesn't have &KEY arguments, but previous declaration does."
              ;; "The definition has &REST argument, but previous declaration doesn't."
@@ -713,7 +727,7 @@
               ',name
               #'(lambda (,@req-params &rest rest)
                   (declare (sb-c::lambda-for-defun ,name))
-                  ,@(when *top-level-form-p* '((declare (sb-c::top-level-form))))
+                  ,@(when top-level-p '((declare (sb-c::top-level-form))))
                   ,@(when body-safety `((declare (optimize (safety ,body-safety)))))
                   (declare (sb-c::lambda-list ,lambda-list)
                            (sb-c::defined-arg-types

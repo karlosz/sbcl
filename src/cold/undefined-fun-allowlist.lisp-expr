@@ -103,7 +103,8 @@
   sb-sequence:substitute-if-not)
  #+sb-eval
  (sb-eval:eval-in-environment
-  sb-eval:eval-in-native-environment)
+  sb-eval:eval-in-native-environment
+  sb-eval::env-native-lexenv)
  ;; Fast interpreter
  #+sb-fasteval
  (sb-interpreter:%fun-ftype

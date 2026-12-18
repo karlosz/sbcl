@@ -229,6 +229,9 @@
                                   lexenv)))
                ((let let*)
                 (%simple-eval exp lexenv))
+               ;; The compiler gives DEFUN its specialized XEP.
+               ((%defun)
+                (%simple-eval exp lexenv))
                (t
                 (if (and (symbolp name)
                          (eq (info :function :kind name) :function))

@@ -155,6 +155,13 @@ the file system."
   (declare (type function def))
   ;; should've been checked by DEFMACRO DEFUN
   (aver (legal-fun-name-p name))
+  #+(or sb-eval sb-fasteval)
+  (when (typep def 'interpreted-function)
+    (let ((specialization
+            (interpreted-defun-specialization name def inline-lambda extra-info)))
+      (when specialization
+        (return-from %defun
+          (%defun-specialized-xep name def nil specialization extra-info)))))
   ;; If a warning handler decides to disallow this redefinition
   ;; by nonlocally exiting, then we'll skip the rest of this stuff.
   (when (and (fboundp name)
