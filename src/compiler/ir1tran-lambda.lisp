@@ -1036,7 +1036,7 @@
       (setf (getf (functional-plist res) 'explicit-check) explicit-check))
     (when defined-arg-types
       (setf (getf (functional-plist res) 'defined-arg-types) defined-arg-types))
-    (setf (functional-inline-expansion res) (or source-form form))
+    (setf (functional-inline-expansion res) (or (and (not defun-name) source-form) form))
     (setf (functional-arg-documentation res)
           (if (eq lambda-list :unspecified)
               (if (and aux
@@ -1457,13 +1457,17 @@
         (nreverse caller-dxable)))))
 
 ;;; Return the lambda list, body forms, declarations and doc string of
-;;; LAMBDA, the lambda of a DEFUN, leaving out what DEFUN declares, and
-;;; whether the DEFUN is a top-level form.
+;;; LAMBDA, the lambda of a DEFUN, leaving out what DEFUN declares,
+;;; whether the DEFUN is a top-level form, and the kind of function
+;;; DEFSTRUCT made, if it did.
 (defun parse-defun-lambda (lambda)
   (destructuring-bind (lambda-list &rest body) (cdr lambda)
     (multiple-value-bind (forms decls doc) (parse-body body t)
       (flet ((defun-decl-p (spec)
-               (typep spec '(cons (member lambda-for-defun top-level-form)))))
+               (typep spec '(cons (member lambda-for-defun top-level-form defstruct-snippet))))
+             (find-spec (name)
+               (loop for decl in decls
+                     thereis (assoc name (remove-if-not #'consp (cdr decl))))))
         (values lambda-list
                 forms
                 (loop for decl in decls
@@ -1473,12 +1477,11 @@
                       else if (notevery #'defun-decl-p specs)
                         collect `(declare ,@(remove-if #'defun-decl-p specs)))
                 doc
-                (loop for decl in decls
-                      thereis (member '(top-level-form) (cdr decl) :test #'equal)))))))
+                (and (find-spec 'top-level-form) t)
+                (second (find-spec 'defstruct-snippet)))))))
 
 ;;; Return the inline expansion and the extra info for the DEFUN of NAME
-;;; in ENV, parsed by PARSE-DEFUN-LAMBDA. SNIPPET is the kind of function
-;;; DEFSTRUCT made, if it did.
+;;; in ENV, parsed by PARSE-DEFUN-LAMBDA.
 (defun defun-metadata (name lambda-list forms decls snippet env)
   (values (when (and (not (member snippet '(:predicate :copier :accessor)))
                      (save-inline-expansion-p name))
@@ -1496,10 +1499,11 @@
           (or snippet (extract-dx-args lambda-list decls))))
 
 ;;; The compile-time part of a top-level DEFUN of NAME as LAMBDA.
-(defun compile-time-defun (name lambda snippet)
+(defun compile-time-defun (name lambda)
   (multiple-value-call #'%compiler-defun name t
     ;; Compiling the %DEFUN call reports any errors in LAMBDA.
-    (handler-case (multiple-value-bind (lambda-list forms decls) (parse-defun-lambda lambda)
+    (handler-case (binding* (((lambda-list forms decls nil nil snippet)
+                              (parse-defun-lambda lambda)))
                     (defun-metadata name lambda-list forms decls snippet *lexenv*))
       (compiler-error () (return-from compile-time-defun)))))
 

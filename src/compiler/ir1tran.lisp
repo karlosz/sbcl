@@ -1912,6 +1912,8 @@ See SB-MANUAL:@THE-VALUES-DECLARATION for more.")
                     (setq lambda-debug-name (cadr spec)))
                    ;; Handled by PROCESS-EARLY-DECLS.
                    ((typep spec '(cons (eql lambda-for-defun))))
+                   ;; For %DEFUN.
+                   ((typep spec '(cons (eql defstruct-snippet))))
                    ((typep spec '(cons (eql source-form)))
                     (setf source-form (cadr spec)))
                    ;; Used only for the current function.

@@ -798,8 +798,8 @@ Return VALUE without evaluating it."
 ;;; specialized XEP, and what %DEFUN stores with it. Block compilation
 ;;; with entry points gives the other functions no global definition,
 ;;; which makes them local to the block.
-(defun transform-defun (form name lambda snippet env)
-  (binding* (((lambda-list forms decls doc top-level-p) (parse-defun-lambda lambda))
+(defun transform-defun (form name lambda env)
+  (binding* (((lambda-list forms decls doc top-level-p snippet) (parse-defun-lambda lambda))
              ;; Whether COMPILE-FILE processes the DEFUN at top level.
              (compile-time-p (and top-level-p (producing-fasl-file)))
              ((inline-lambda extra-info)
@@ -859,7 +859,7 @@ Return VALUE without evaluating it."
                          xep
                          ',specialization
                          ,@(when extra-info `(,extra-info-form)))))
-                    ((or inline-lambda (not (eq extra-info snippet)))
+                    ((or inline-lambda extra-info)
                      `(sb-impl::%defun ',name ,(third form)
                                        ,(when inline-lambda `',inline-lambda)
                                        ,@(when extra-info `(,extra-info-form))))
@@ -872,16 +872,13 @@ Return VALUE without evaluating it."
 ;;; A compiler macro rather than a source transform, so that messages
 ;;; about the definition show its forms, as for a macroexpansion.
 (defun %defun-compiler-macro (form env)
-  (destructuring-bind (&optional name def inline-lambda snippet &rest more) (cdr form)
-    ;; Leave alone the calls this returns, which have their inline
-    ;; expansion or DX arguments.
+  (destructuring-bind (&optional name def &rest more) (cdr form)
+    ;; Leave alone the calls this returns, which have more arguments.
     (if (and (null more)
-             (not inline-lambda)
-             (symbolp snippet)
              (typep name '(cons (eql quote) (cons t null)))
              (typep def '(cons (eql function) (cons (cons (eql lambda) (cons list cons)) null)))
              (equal (third (second def)) `(declare (lambda-for-defun ,(second name)))))
-        (transform-defun form (second name) (second def) snippet env)
+        (transform-defun form (second name) (second def) env)
         form)))
 (setf (info :function :compiler-macro-function 'sb-impl::%defun) #'%defun-compiler-macro)
 

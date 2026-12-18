@@ -67,25 +67,26 @@ tree structure resulting from the evaluation of EXPRESSION."
                          (optimize inhibit-warnings))
                 (funcall #',name ,@vars)))))))
 
-(flet ((defun-expander (name lambda-list body snippet &optional source-form)
+(sb-xc:defmacro defun (name lambda-list &body body)
+  "Define a function at top level."
+  (check-designator name 'defun #'legal-fun-name-p "function name")
+  #+sb-xc-host
+  (unless (cl:symbol-package (fun-name-block-name name))
+    (warn "DEFUN of uninterned function name ~S (tricky for GENESIS)" name))
   (multiple-value-bind (forms decls doc) (parse-body body t)
     ;; Maybe kill docstring, but only under the cross-compiler.
     #+(and (not sb-doc) sb-xc-host) (setq doc nil)
-    (let* ((lambda `(lambda ,lambda-list
-                      (declare (sb-c::lambda-for-defun ,name))
-                      ,@(when *top-level-form-p* '((declare (sb-c::top-level-form))))
-                      ,@(when doc (list doc))
-                      ,@decls
-                      (block ,(fun-name-block-name name) ,@forms)))
-           (definition
-            ;; The compiler adds the inline expansion and DX arguments.
-            `(%defun ',name #',lambda ,@(when snippet `(nil ,snippet)))))
+    (let ((lambda `(lambda ,lambda-list
+                     (declare (sb-c::lambda-for-defun ,name))
+                     ,@(when *top-level-form-p* '((declare (sb-c::top-level-form))))
+                     ,@(when doc (list doc))
+                     ,@decls
+                     (block ,(fun-name-block-name name) ,@forms))))
       `(progn
          (eval-when (:compile-toplevel)
-           (sb-c::compile-time-defun ',name ',lambda ,snippet))
-         ,(if source-form
-              `(sb-c::with-source-form ,source-form ,definition)
-              definition)
+           (sb-c::compile-time-defun ',name ',lambda))
+         ;; The compiler adds the inline expansion and the extra info.
+         (%defun ',name #',lambda)
          ;; This warning, if produced, comes after the DEFUN happens.
          ;; When compiling, there's no real difference, but when interpreting,
          ;; if there is a handler for style-warning that nonlocally exits,
@@ -94,19 +95,7 @@ tree structure resulting from the evaluation of EXPRESSION."
          ,@(when (typep name '(cons (eql setf)))
              `((eval-when (:compile-toplevel :execute)
                  (sb-c::warn-if-setf-macro ',name))
-               ',name)))))))
-
-  (sb-xc:defmacro defun (name lambda-list &body body)
-    "Define a function at top level."
-    (check-designator name 'defun #'legal-fun-name-p "function name")
-    #+sb-xc-host
-    (unless (cl:symbol-package (fun-name-block-name name))
-      (warn "DEFUN of uninterned function name ~S (tricky for GENESIS)" name))
-    (defun-expander name lambda-list body nil))
-
-  ;; extended defun as used by defstruct
-  (sb-xc:defmacro sb-c:xdefun (name snippet source-form lambda-list &body body)
-    (defun-expander name lambda-list body snippet source-form)))
+               ',name))))))
 
 ;;;; DEFCONSTANT, DEFVAR and DEFPARAMETER
 

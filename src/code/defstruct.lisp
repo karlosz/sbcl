@@ -276,13 +276,18 @@
             for accessor-name = (dsd-accessor-name dsd)
             unless (accessor-inherited-data accessor-name dd)
             nconc (dx-let ((key (cons dd dsd)))
-                    (let ((source-form (and (boundp '*dsd-source-form*)
-                                            (cdr (assq dsd *dsd-source-form*)))))
+                    (let* ((source-form (and (boundp '*dsd-source-form*)
+                                             (cdr (assq dsd *dsd-source-form*))))
+                           (decl `(declare (sb-c::defstruct-snippet :accessor)
+                                           ,@(when source-form
+                                               `((sb-c::source-form ,source-form))))))
                       `(,@(unless (dsd-read-only dsd)
-                            `((sb-c:xdefun (setf ,accessor-name) :accessor ,source-form (value instance)
+                            `((defun (setf ,accessor-name) (value instance)
+                                ,decl
                                 ,(slot-access-transform :setf '(instance value) key))))
-                        (sb-c:xdefun ,accessor-name :accessor ,source-form (instance)
-                                     ,(slot-access-transform :read '(instance) key))))))
+                        (defun ,accessor-name (instance)
+                          ,decl
+                          ,(slot-access-transform :read '(instance) key))))))
       ;; Return fragments of code that CLOS can use.  We don't return
       ;; the toplevel DEFUNs because those generally perform an
       ;; unneeded type-check unless in safety 0.  These CLOS-related
@@ -376,10 +381,11 @@
          ((inherits comparators) (parse-defstruct dd options slot-descriptions))
          (constructor-definitions
             (mapcar (lambda (ctor)
-                      `(sb-c:xdefun ,(car ctor)
-                           :constructor
-                           nil
-                           ,@(structure-ctor-lambda-parts dd (cdr ctor))))
+                      (destructuring-bind (lambda-list &rest body)
+                          (structure-ctor-lambda-parts dd (cdr ctor))
+                        `(defun ,(car ctor) ,lambda-list
+                           (declare (sb-c::defstruct-snippet :constructor))
+                           ,@body)))
                     (dd-constructors dd)))
          (print-method
           (when (dd-print-option dd)
@@ -418,10 +424,12 @@
            ,@(when (eq expanding-into-code-for :target)
                `(,@(let ((defuns
                           `(,@(awhen (dd-copier-name dd)
-                                `((sb-c:xdefun ,(dd-copier-name dd) :copier nil (instance)
+                                `((defun ,(dd-copier-name dd) (instance)
+                                    (declare (sb-c::defstruct-snippet :copier))
                                     (copy-structure (the ,(dd-name dd) instance)))))
                             ,@(awhen (dd-predicate-name dd)
-                                `((sb-c:xdefun ,(dd-predicate-name dd) :predicate nil (object)
+                                `((defun ,(dd-predicate-name dd) (object)
+                                    (declare (sb-c::defstruct-snippet :predicate))
                                     (typep object ',(dd-name dd)))))
                             ,@(accessor-definitions dd t))))
                      (if (and delayp (not (compiler-layout-ready-p name)))

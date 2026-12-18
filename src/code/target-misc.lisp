@@ -155,8 +155,8 @@ the file system."
 ;;; the inline expansion, the extra info, and the keyword specialization,
 ;;; which an interpreted DEFUN records for compiled callers.
 #+(or sb-eval sb-fasteval)
-(defun interpreted-defun-info (name fun snippet)
-  (binding* (((lambda-list forms decls)
+(defun interpreted-defun-info (name fun)
+  (binding* (((lambda-list forms decls nil nil snippet)
               (sb-c::parse-defun-lambda (function-lambda-expression fun)))
              (env #+sb-eval (sb-eval::env-native-lexenv (sb-eval::interpreted-function-env fun))
                   #+sb-fasteval (sb-interpreter::interpreted-function-env fun))
@@ -175,9 +175,9 @@ the file system."
   ;; should've been checked by DEFMACRO DEFUN
   (aver (legal-fun-name-p name))
   #+(or sb-eval sb-fasteval)
-  (when (and (typep def 'interpreted-function) (not inline-lambda) (symbolp extra-info))
+  (when (and (typep def 'interpreted-function) (not (or inline-lambda extra-info)))
     (multiple-value-bind (inline extra specialization)
-        (interpreted-defun-info name def extra-info)
+        (interpreted-defun-info name def)
       (when specialization
         (return-from %defun
           (%defun-specialized-xep name def nil specialization extra)))
