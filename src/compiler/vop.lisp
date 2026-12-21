@@ -176,6 +176,9 @@
   ;; slots are null.
   (start-vop nil :type (or vop null))
   (last-vop nil :type (or vop null))
+  ;; the predecessors and successors, only valid during IR2-OPTIMIZE
+  (pred nil :type list)
+  (succ nil :type list)
   ;; the number of local TNs actually allocated
   (local-tn-count 0 :type local-tn-count)
   ;; a vector that maps local TN numbers to TNs. Some entries may be

@@ -15,12 +15,9 @@
 
 ;;; We track pred/succ info at the IR2-block level, extrapolating
 ;;; most of the data from IR1 to initialise.
-(declaim (type hash-table *2block-info*))
-;;; For blocks it's a cons with (pred . succ)
-;;; For labels it maps to the label block
-(defvar *2block-info*)
-(defmacro ir2block-predecessors (x) `(car (gethash (the ir2-block ,x) *2block-info*)))
-(defmacro ir2block-successors (x) `(cdr (gethash (the ir2-block ,x) *2block-info*)))
+;;; This maps labels to the blocks they start.
+(declaim (type hash-table *label-2blocks*))
+(defvar *label-2blocks*)
 
 (defun initialize-ir2-blocks-flow-info (component)
   (labels ((block-last-2block (block)
@@ -34,10 +31,13 @@
                    (return 2block)))))
            (link-2blocks (pred succ)
              (declare (type ir2-block pred succ))
-             (pushnew pred (car (ensure-gethash succ *2block-info*
-                                                (cons '() '()))))
-             (pushnew succ (cdr (ensure-gethash pred *2block-info*
-                                                (cons '() '()))))))
+             (pushnew pred (ir2-block-pred succ))
+             (pushnew succ (ir2-block-succ pred))))
+    (do-ir2-blocks (2block component)
+      (setf (ir2-block-pred 2block) nil
+            (ir2-block-succ 2block) nil)
+      (awhen (ir2-block-%label 2block)
+        (setf (gethash it *label-2blocks*) 2block)))
     (do-blocks (block component :both)
       (let ((succ (block-succ block))
             (last (block-last-2block block)))
@@ -46,28 +46,23 @@
         (do ((2block (block-info block)
                      (ir2-block-next 2block)))
             ((eq 2block last))
-          (link-2blocks 2block (ir2-block-next 2block)))))
-    (do-ir2-blocks (2block component)
-      (awhen (ir2-block-%label 2block)
-        (setf (gethash it *2block-info*) 2block)))))
+          (link-2blocks 2block (ir2-block-next 2block)))))))
 
 (defun update-block-succ (2block succ)
   (declare (type ir2-block 2block)
            (type list succ))
   (flet ((blockify (x)
            (etypecase x
-             (label (or (gethash x *2block-info*)
+             (label (or (gethash x *label-2blocks*)
                         (error "Unknown label: ~S" x)))
              (ir2-block x))))
-    (let ((succ (mapcar #'blockify succ))
-          (info (gethash 2block *2block-info*)))
-      (dolist (old (cdr info))
-        (let ((info (gethash old *2block-info*)))
-          (setf (car info)
-                (remove 2block (car info)))))
-      (setf (cdr info) succ)
+    (let ((succ (mapcar #'blockify succ)))
+      (dolist (old (ir2-block-succ 2block))
+        (setf (ir2-block-pred old)
+              (remove 2block (ir2-block-pred old))))
+      (setf (ir2-block-succ 2block) succ)
       (dolist (new succ)
-        (pushnew 2block (ir2block-predecessors new))))))
+        (pushnew 2block (ir2-block-pred new))))))
 
 ;;;; Conditional move insertion support code
 (defun move-value-target (2block)
@@ -269,7 +264,7 @@
                (when (gethash 2block live-2blocks)
                  (return-from mark-2block))
                (setf (gethash 2block live-2blocks) t)
-               (map nil #'mark-2block (cdr (gethash 2block *2block-info*)))))
+               (map nil #'mark-2block (ir2-block-succ 2block))))
       (mark-2block (block-info (component-head component))))
 
     (flet ((delete-2block (2block)
@@ -380,7 +375,7 @@
            (do ((block block (ir2-block-next block)))
                ((or
                  (null block)
-                 (not (singleton-p (ir2block-predecessors block)))) nil)
+                 (not (singleton-p (ir2-block-pred block)))) nil)
              (let ((vop (ir2-block-start-vop block)))
                (when vop
                  (if (eq (vop-name vop) 'sb-c:note-environment-start)
@@ -391,11 +386,11 @@
          (delete-chain (block)
            (do ((block block (ir2-block-next block)))
                ((null block) nil)
-             ;; Just pop any block, *2block-info* is only used here
+             ;; Just pop any block, the predecessors are only used here
              ;; and it just needs to know the number of predecessors,
              ;; not their identity.
-             (pop (ir2block-predecessors block))
-             (if (ir2block-predecessors block)
+             (pop (ir2-block-pred block))
+             (if (ir2-block-pred block)
                  (return)
                  (let ((vop (ir2-block-start-vop block)))
                    (when vop
@@ -421,7 +416,7 @@
                      (follow-jumps (first (vop-codegen-info vop)))))
              (follow-jumps (target-label &optional (delete t))
                (declare (type label target-label))
-               (let* ((target-block (gethash target-label *2block-info*))
+               (let* ((target-block (gethash target-label *label-2blocks*))
                       (target-vop (start-vop target-block)))
                  (cond ((and target-vop
                              (eq (vop-name target-vop) 'branch)
@@ -558,7 +553,7 @@
            (if blockp
                block
                (loop thereis (ir2-block-start-vop block)
-                     while (and (= (length (ir2block-predecessors block)) 1)
+                     while (and (= (length (ir2-block-pred block)) 1)
                                 (setf block (ir2-block-next block)))))))
    (let (branch-if)
      (unless (typep (vop-codegen-info branch) '(cons t (cons t)))
@@ -574,8 +569,8 @@
                        (next-start-vop (ir2-block-next (vop-block branch)))
                        (let ((next (next-vop branch)))
                          (and (eq (vop-name next) 'branch)
-                              (next-start-vop (gethash (car (vop-codegen-info next)) *2block-info*)))))
-                   (let ((dest (gethash label *2block-info*)))
+                              (next-start-vop (gethash (car (vop-codegen-info next)) *label-2blocks*)))))
+                   (let ((dest (gethash label *label-2blocks*)))
                      (when dest
                        (next-start-vop dest))))
                branch-if)))))
@@ -596,9 +591,9 @@
     ;; Only replace if the BOUNDP=T consequent starts with SYMBOL-VALUE so that
     ;; a bad example such as (IF (BOUNDP '*FOO*) (PRINT 'HI) *FOO*)
     ;; - which has SYMBOL-VALUE as the wrong consequent of the IF - is unaffected.
-    (let* ((successors (ir2block-successors (vop-block next)))
+    (let* ((successors (ir2-block-succ (vop-block next)))
            (info (vop-codegen-info next))
-           (label-block (gethash (car info) *2block-info*))
+           (label-block (gethash (car info) *label-2blocks*))
            (symbol-value-vop
             (ir2-block-start-vop
              (cond ((eq (second info) nil) label-block) ; not negated test.
@@ -624,7 +619,7 @@
                  ;; Technically we could split the IR2 block and peel off the SYMBOL-VALUE,
                  ;; and if coming from the BRANCH-IF, jump to the block that contained
                  ;; everything else except the SYMBOL-VALUE vop.
-                 (not (cdr (ir2block-predecessors (vop-block symbol-value-vop)))))
+                 (not (cdr (ir2-block-pred (vop-block symbol-value-vop)))))
         (let ((replacement (if (eq (vop-name symbol-value-vop) 'symbol-global-value)
                                'fast-symbol-global-value
                                'fast-symbol-value))
@@ -666,7 +661,7 @@
             (let ((move (branch-destination branch-if)))
               (when (and move
                          (eq (vop-name move) 'move)
-                         (singleton-p (ir2block-predecessors (vop-block move))))
+                         (singleton-p (ir2-block-pred (vop-block move))))
                 (let* ((args (vop-args move))
                        (from (tn-ref-tn args)))
                   (when (and (constant-p from)
@@ -791,13 +786,13 @@
   ;; <-integer-fixnum, which checks for INTEGER.
   (defoptimizer (vop-optimize integerp) (vop)
     (destructuring-bind (target not-p) (vop-codegen-info vop)
-      (let ((target-block (gethash target *2block-info*)))
+      (let ((target-block (gethash target *label-2blocks*)))
         (when target-block
           (let* ((next (if (eq vop (ir2-block-last-vop (vop-block vop)))
                            (ir2-block-next (vop-block vop))
                            (let ((next (next-vop vop)))
                              (and (eq (vop-name next) 'branch)
-                                  (gethash (car (vop-codegen-info next)) *2block-info*)))))
+                                  (gethash (car (vop-codegen-info next)) *label-2blocks*)))))
                  (not-target-block (if not-p
                                        target-block
                                        next))
@@ -807,7 +802,7 @@
                  (cmp (ir2-block-start-vop target-block)))
             (when (and cmp
                        (eq cmp (ir2-block-last-vop target-block))
-                       (singleton-p (ir2block-predecessors target-block)))
+                       (singleton-p (ir2-block-pred target-block)))
               (let ((integer (vop-args vop))
                     (args (vop-args cmp))
                     tn-refs)
@@ -821,7 +816,7 @@
                            (setf tn-refs (list args integer)))))
                   (destructuring-bind (cmp-target cmp-not-p) (vop-codegen-info cmp)
                     (let* ((cmp-next-block (ir2-block-next (vop-block cmp)))
-                           (cmp-target-block (gethash cmp-target *2block-info*)))
+                           (cmp-target-block (gethash cmp-target *label-2blocks*)))
                       (flet ((invert ()
                                (template-or-lose
                                 (case (vop-name cmp)
@@ -897,7 +892,7 @@
           (value (tn-ref-tn (vop-args vop)))
           zero-extend)
       (labels ((good-vop-p (vop)
-                 (and (singleton-p (ir2block-predecessors (vop-block vop)))
+                 (and (singleton-p (ir2-block-pred (vop-block vop)))
                       (or (getf sb-vm::*other-pointer-type-vops* (vop-name vop))
                           (eq (vop-name vop) '%other-pointer-subtype-p)
                           (and (eq (vop-name vop) '%other-pointer-widetag)
@@ -958,7 +953,7 @@
                                        #+x86-64 zero-extend))
             (update-block-succ block
                                (cons stop
-                                     (ir2block-successors block)))
+                                     (ir2-block-succ block)))
 
             (let ((test-vop (template-or-lose 'sb-vm::test-widetag)))
               (loop for vop in vops
@@ -1006,7 +1001,7 @@
           stop
           (value (tn-ref-tn (vop-args vop))))
       (labels ((good-vop-p (vop)
-                 (and (singleton-p (ir2block-predecessors (vop-block vop)))
+                 (and (singleton-p (ir2-block-pred (vop-block vop)))
                       (eq (vop-name vop) 'structure-typep)
                       (eq (tn-ref-tn (vop-args vop)) value)))
                (chain (vop &optional (collect t))
@@ -1053,7 +1048,7 @@
                                  (list (ir2-block-label stop)))
             (update-block-succ block
                                (cons stop
-                                     (ir2block-successors block)))
+                                     (ir2-block-succ block)))
             (let ((test-vop (template-or-lose 'sb-vm::structure-typep*))
                   (test-arg layout)
                   ;; not to be confused with "load-layout-id" in some */insts.lisp files
@@ -1244,7 +1239,7 @@
            (multiple-value-bind (dest branch-if) (branch-destination vop)
              (vop-bind (in) () vop
                (when (and dest
-                          (singleton-p (ir2block-predecessors (vop-block dest)))
+                          (singleton-p (ir2-block-pred (vop-block dest)))
                           (eq (vop-name dest) 'sb-vm::move-to-word/integer))
                  (vop-bind (in2) (out2) dest
                    (when (eq in in2)
@@ -1252,10 +1247,10 @@
                                  (let ((vop2 (branch-destination vop nil)))
                                    (and vop2
                                         (eq (vop-name vop2) not-vop)
-                                        (singleton-p (ir2block-predecessors (vop-block vop2)))
+                                        (singleton-p (ir2-block-pred (vop-block vop2)))
                                         (let ((dest2 (branch-destination vop2)))
                                           (when (and dest2
-                                                     (singleton-p (ir2block-predecessors (vop-block dest2)))
+                                                     (singleton-p (ir2-block-pred (vop-block dest2)))
                                                      (eq (vop-name dest2) 'sb-vm::move-to-word/integer))
                                             (vop-bind (in21) () vop2
                                               (vop-bind (in22) (out22) dest2
@@ -1465,10 +1460,10 @@
           (setq vop
                 (or (vop-next vop)
                     ;; IR2 blocks were split. Assert that the flow is straight-line
-                    (let ((successors (ir2block-successors (vop-block vop))))
+                    (let ((successors (ir2-block-succ (vop-block vop))))
                       (aver (singleton-p successors))
                       (let* ((successor (car successors))
-                             (predecessors (ir2block-predecessors successor)))
+                             (predecessors (ir2-block-pred successor)))
                         (aver (eq (car predecessors) (vop-block vop)))
                         (aver (not (cdr predecessors)))
                         (ir2-block-start-vop successor))))))
@@ -1710,7 +1705,7 @@
                (remove-written-tns)))))))))
 
 (defun ir2-optimize (component &optional stage)
-  (let ((*2block-info* (make-hash-table :test #'eq)))
+  (let ((*label-2blocks* (make-hash-table :test #'eq)))
     (initialize-ir2-blocks-flow-info component)
     (case stage
       (regalloc

@@ -1272,11 +1272,10 @@
                (ir2-block-id block)
                (ir2-block-number block)
                (cont-num (block-start (ir2-block-block block))))
-       (when (boundp '*2block-info*)
-         (let ((info (gethash block *2block-info*)))
-           (format t "pred=~:A succ=~:A~:@_"
-                   (mapcar #'ir2-block-id (car info))
-                   (mapcar #'ir2-block-id (cdr info)))))
+       (when (boundp '*label-2blocks*)
+         (format t "pred=~:A succ=~:A~:@_"
+                 (mapcar #'ir2-block-id (ir2-block-pred block))
+                 (mapcar #'ir2-block-id (ir2-block-succ block))))
        (let ((label (ir2-block-%label block)))
          (when label
            (format t "L~D:~:@_" (label-id label)))))
