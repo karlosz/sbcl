@@ -251,13 +251,16 @@
            (typep target-type-spec '(cons (eql or)))
            (member 'null (cdr target-type-spec)))
       t
-      (multiple-value-bind (opinion certain-p)
-          (cross-typep 'sb-xc:typep host-object (specifier-type target-type-spec))
+      (%xc-typep host-object (specifier-type target-type-spec))))
+
+(defun %xc-typep (host-object type)
+  (multiple-value-bind (opinion certain-p)
+      (cross-typep 'sb-xc:typep host-object type)
     ;; A program that calls TYPEP doesn't want uncertainty and
     ;; probably can't handle it.
-        (if certain-p
-            opinion
-            (error "uncertain in SB-XC:TYPEP ~S ~S" host-object target-type-spec)))))
+    (if certain-p
+        opinion
+        (error "uncertain in SB-XC:TYPEP ~S ~S" host-object type))))
 
 ;;; This is an incomplete, portable implementation for use at
 ;;; cross-compile time only.

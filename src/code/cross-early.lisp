@@ -333,3 +333,14 @@
   (if (and (not context) (typep specifier '(cons (eql quote))))
       `(constant-specifier-type ,specifier)
       form))
+
+;;; NIL is of a type spelled (OR NULL ...) even if the type can't be parsed yet.
+(define-compiler-macro sb-xc:typep (&whole form object type &rest env)
+  (cond ((or env (not (typep type '(cons (eql quote)))))
+         form)
+        ((and (typep (second type) '(cons (eql or)))
+              (member 'null (second type)))
+         `(let ((object ,object))
+            (or (null object) (%xc-typep object (specifier-type ,type)))))
+        (t
+         `(%xc-typep ,object (specifier-type ,type)))))
