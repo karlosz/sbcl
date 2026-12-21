@@ -253,28 +253,26 @@
 
 (defun delete-unused-ir2-blocks (component)
   (declare (type component component))
-  (let ((live-2blocks (make-hash-table :test #'eq)))
-    ;; The liveness algorithm is a straightforward DFS depending on correctness
-    ;; of successor links from any reachable block. Unreached blocks could have junk
-    ;; in the successor and predecessor links, but it would nice if that didn't
-    ;; happen, as junk makes it hard to understand the IR2 flow graph.
-    ;; Mutators should try to keep things tidy.
-    (labels ((mark-2block (2block)
-               (declare (type ir2-block 2block))
-               (when (gethash 2block live-2blocks)
-                 (return-from mark-2block))
-               (setf (gethash 2block live-2blocks) t)
-               (map nil #'mark-2block (ir2-block-succ 2block))))
-      (mark-2block (block-info (component-head component))))
-
-    (flet ((delete-2block (2block)
+  ;; The liveness algorithm is a straightforward DFS depending on correctness
+  ;; of successor links from any reachable block. Unreached blocks could have junk
+  ;; in the successor and predecessor links, but it would nice if that didn't
+  ;; happen, as junk makes it hard to understand the IR2 flow graph.
+  ;; Mutators should try to keep things tidy.
+  (labels ((mark-2block (2block)
              (declare (type ir2-block 2block))
-             (do ((vop (ir2-block-start-vop 2block) (vop-next vop)))
-                 ((null vop))
-               (delete-vop vop))))
-      (do-ir2-blocks (2block component (values))
-        (unless (gethash 2block live-2blocks)
-          (delete-2block 2block))))))
+             (unless (ir2-block-reached 2block)
+               (setf (ir2-block-reached 2block) t)
+               (mapc #'mark-2block (ir2-block-succ 2block)))))
+    (mark-2block (block-info (component-head component))))
+
+  (flet ((delete-2block (2block)
+           (declare (type ir2-block 2block))
+           (do ((vop (ir2-block-start-vop 2block) (vop-next vop)))
+               ((null vop))
+             (delete-vop vop))))
+    (do-ir2-blocks (2block component (values))
+      (unless (shiftf (ir2-block-reached 2block) nil)
+        (delete-2block 2block)))))
 
 (defun delete-fall-through-jumps (component)
   (flet ((jump-falls-through-p (2block)

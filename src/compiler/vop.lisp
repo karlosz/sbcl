@@ -179,6 +179,8 @@
   ;; the predecessors and successors, only valid during IR2-OPTIMIZE
   (pred nil :type list)
   (succ nil :type list)
+  ;; used by DELETE-UNUSED-IR2-BLOCKS
+  (reached nil :type boolean)
   ;; the number of local TNs actually allocated
   (local-tn-count 0 :type local-tn-count)
   ;; a vector that maps local TN numbers to TNs. Some entries may be
