@@ -278,6 +278,7 @@
 
 ;;; Bug #316325: "return values of alien calls assumed truncated to
 ;;; correct width on x86"
+#+alien-callbacks
 (define-alien-callable truncation-test unsigned
     ((foo unsigned))
   foo)

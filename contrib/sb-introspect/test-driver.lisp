@@ -361,10 +361,7 @@
 (with-test (:name :allocation-information.3b)
   (assert (tai 42s0 :immediate nil)))
 
-(with-test (:name :allocation-information.4
-            ;; Ignored as per the comment above, even though it seems
-            ;; unlikely that this is the right condition.
-            :fails-on (or :ppc64 (and :sparc :gencgc)))
+(with-test (:name :allocation-information.4)
   (assert (tai (make-list 1) :heap
                `(:space :dynamic :boxed t :large nil)
                :ignore (list :page :pinned :generation :write-protected))))
@@ -710,11 +707,17 @@
 (with-test (:name alien-callable :skipped-on (:or (not :alien-callbacks) :no-source-locs))
   (assert (matchp-name :alien-callback 'cl-user::alien-comparator 33)))
 
+;;; The alien callable is not read where there are no alien callbacks.
+(defun form-after-alien-callable ()
+  (if (member :alien-callbacks sb-impl:+internal-features+) 34 33))
+
 (with-test (:name condition-slot-reader :skipped-on :no-source-locs)
-  (assert (matchp-name :method 'cl-user::condition-slot-reader 34)))
+  (assert (matchp-name :method 'cl-user::condition-slot-reader
+                       (form-after-alien-callable))))
 
 (with-test (:name condition-slot-writer :skipped-on :no-source-locs)
-  (assert (matchp-name :method 'cl-user::condition-slot-writer 34)))
+  (assert (matchp-name :method 'cl-user::condition-slot-writer
+                       (form-after-alien-callable))))
 
 (with-test (:name :function-with-a-local-function)
   (assert (eql (sb-introspect:definition-source-form-number
