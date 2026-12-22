@@ -821,8 +821,10 @@
 
                  r)))))))
 
-(defun add-var-result-constraints (var lvar constraints &optional (target constraints))
+(defun add-var-result-constraints (var lvar constraints
+                                   &optional (target constraints) exclude)
   (loop for (operator second min-amount max-amount) in (lvar-result-constraints lvar constraints)
+        unless (memq second exclude)
         do
         (add-equality-constraint operator var second constraints target nil min-amount max-amount))
   (when (lambda-var-p var)
@@ -836,7 +838,8 @@
           do (add-equality-constraint operator (elt vars nth-value) second constraints target nil min-amount max-amount))))
 
 ;;; Need a separate function because a set clears the constraints of the var
-(defun add-set-constraints (var lvar constraints)
+;;; EXCLUDE are the variables assigned at the same time as VAR.
+(defun add-set-constraints (var lvar constraints &optional exclude)
   (let (gen)
     (loop for (operator second min-amount max-amount) in (lvar-result-constraints lvar constraints)
           do
@@ -853,7 +856,8 @@
                   (do-eql-vars (eql-y (y constraints))
                     (when (eq eql-y var)
                       (do-equality-constraints (in-y in-op in-not-p in-amount) var constraints
-                        (unless (eq in-y var)
+                        (unless (or (eq in-y var)
+                                    (memq (constraint-var in-y) exclude))
                           (multiple-value-bind (inherit inherit-amount)
                               (inherit-equality-p operator in-op in-not-p min-amount max-amount in-amount)
                             (when (and inherit

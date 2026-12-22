@@ -1630,7 +1630,7 @@
   (loop for var in vars
         for val in args
         when (and val (lambda-var-constraints var))
-          do (let ((new (add-set-constraints var val constraints)))
+          do (let ((new (add-set-constraints var val constraints vars)))
                (conset-clear-lambda-var target var)
                (clear-var-sets var target nil)
                (when new
@@ -1655,7 +1655,9 @@
                                                   vars
                                                   constraints target))
                  (add-eq-constraint var val target)
-                 (add-var-result-constraints var val target target)))))
+                 ;; LVAR-RESULT-CONSTRAINTS may refer to the previous
+                 ;; values of VARS.
+                 (add-var-result-constraints var val target target vars)))))
 
 (defun clear-var-sets (var conset except)
   (dolist (s (lambda-var-sets var))
