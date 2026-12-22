@@ -610,7 +610,7 @@ between the ~A definition and the ~A definition"
         ;; entailing 1 fewer constant to dump at each inlining.
         ((null x) #.(find-layout 'null))
         (t
-         (svref (load-time-value **primitive-object-layouts** t)
+         (svref **primitive-object-layouts**
                 #.(sb-c::if-vop-existsp (:named sb-vm::widetag-of-for-layout)
                                         '(%primitive sb-vm::widetag-of-for-layout x)
                                         '(widetag-of x)))))))

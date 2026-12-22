@@ -245,6 +245,7 @@
     #-immobile-space ,@'(
      ;; arbitrary object that changes after each GC
      sb-kernel::*gc-epoch*
+     sb-kernel::**primitive-object-layouts**
      ;; Dispatch tables for generic array access
      %%data-vector-reffers%%
      %%data-vector-reffers/check-bounds%%
