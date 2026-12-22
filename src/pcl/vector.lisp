@@ -41,12 +41,8 @@
 (defstruct (pv-table (:predicate pv-tablep)
                      (:copier nil))
   (cache nil :type (or cache null))
-  (pv-size 0 :type fixnum)
   (slot-name-lists nil :type list))
 (declaim (freeze-type pv-table))
-
-(defun make-pv-table-type-declaration (var)
-  `(type pv-table ,var))
 
 ;;; Used for interning parts of SLOT-NAME-LISTS, as part of
 ;;; PV-TABLE interning -- just to save space.
@@ -73,8 +69,7 @@
          (%intern-pv-table (snl)
            (ensure-gethash
             snl *pv-tables*
-            (make-pv-table :slot-name-lists snl
-                           :pv-size (* 2 (reduce #'+ snl :key #'length))))))
+            (make-pv-table :slot-name-lists snl))))
     (with-system-mutex (*pv-lock*)
       (%intern-pv-table (mapcar #'intern-slot-names slot-name-lists)))))
 

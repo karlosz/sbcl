@@ -1419,9 +1419,6 @@
 (defmethod make-writer-method-function ((class slot-class) slot-name)
   (make-std-writer-method-function class slot-name))
 
-(defmethod compatible-meta-class-change-p (class proto-new-class)
-  (eq (class-of class) (class-of proto-new-class)))
-
 (defmethod validate-superclass ((class class) (superclass class))
   (or (eq (class-of class) (class-of superclass))
       (and (eq (class-of superclass) *the-class-standard-class*)

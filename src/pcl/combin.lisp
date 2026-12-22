@@ -297,10 +297,6 @@
                                 ,@(when applyp '(.rest.))))
             ,effective-method))))))
 
-(defun expand-emf-call-method (gf form metatypes applyp env)
-  (declare (ignore gf metatypes applyp env))
-  `(call-method ,(cdr form)))
-
 (defmacro call-method (&rest args)
   (declare (ignore args))
   ;; the PROGN is here to defend against premature macroexpansion by

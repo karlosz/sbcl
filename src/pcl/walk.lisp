@@ -71,11 +71,10 @@
 ;;; so in implementations where it works, but that code is not
 ;;; considered portable.
 ;;;
-;;; There are 3 environment hacking tools. One macro,
+;;; There are 2 environment hacking tools: a macro,
 ;;; WITH-AUGMENTED-ENVIRONMENT, which is used to create new
-;;; environments, and two functions, ENVIRONMENT-FUNCTION and
-;;; ENVIRONMENT-MACRO, which are used to access the bindings of
-;;; existing environments
+;;; environments, and a function, ENVIRONMENT-MACRO, which is used to
+;;; access the macros of existing environments
 
 ;;; In SBCL, as in CMUCL before it, the environment is represented
 ;;; with a structure that holds alists for the functional things,
@@ -175,13 +174,6 @@
                                         (coerce (cadr m) 'function))))
                            macros)))))
 
-(defun environment-function (env fn)
-  (when env
-    (let ((entry (assoc fn (sb-c::lexenv-funs env) :test #'equal)))
-      (and entry
-           (sb-c::functional-p (cdr entry))
-           (cdr entry)))))
-
 (defun environment-macro (env macro)
   (when env
     (let ((entry (assoc macro (sb-c::lexenv-funs env) :test #'eq)))
@@ -257,9 +249,6 @@
 
 (defun env-walk-function (env)
   (car (env-lock env)))
-
-(defun env-walk-form (env)
-  (cadr (env-lock env)))
 
 (defun env-declarations (env)
   (caddr (env-lock env)))

@@ -304,68 +304,6 @@
    ;; not, we'd parse it into a specializer whose object is :X.
    (parse-specializers generic-function specializers) errorp t))
 
-;;; Compute various information about a generic-function's arglist by looking
-;;; at the argument lists of the methods. The hair for trying not to use
-;;; &REST arguments lives here.
-;;;  The values returned are:
-;;;    number-of-required-arguments
-;;;       the number of required arguments to this generic-function's
-;;;       discriminating function
-;;;    &rest-argument-p
-;;;       whether or not this generic-function's discriminating
-;;;       function takes an &rest argument.
-;;;    specialized-argument-positions
-;;;       a list of the positions of the arguments this generic-function
-;;;       specializes (e.g. for a classical generic-function this is the
-;;;       list: (1)).
-(defmethod compute-discriminating-function-arglist-info
-           ((generic-function standard-generic-function))
-  ;;(declare (values number-of-required-arguments &rest-argument-p
-  ;;             specialized-argument-postions))
-  (let ((number-required nil)
-        (restp nil)
-        (specialized-positions ())
-        (methods (generic-function-methods generic-function)))
-    (dolist (method methods)
-      (multiple-value-setq (number-required restp specialized-positions)
-        (compute-discriminating-function-arglist-info-internal
-         generic-function method number-required restp specialized-positions)))
-    (values number-required restp (sort specialized-positions #'<))))
-
-(defun compute-discriminating-function-arglist-info-internal
-       (generic-function method number-of-requireds restp
-        specialized-argument-positions)
-  (declare (ignore generic-function)
-           (type (or null fixnum) number-of-requireds))
-  (let ((requireds 0))
-    (declare (fixnum requireds))
-    ;; Go through this methods arguments seeing how many are required,
-    ;; and whether there is an &rest argument.
-    (dolist (arg (method-lambda-list method))
-      (cond ((eq arg '&aux) (return))
-            ((memq arg '(&optional &rest &key))
-             (return (setq restp t)))
-            ((memq arg lambda-list-keywords))
-            (t (incf requireds))))
-    ;; Now go through this method's type specifiers to see which
-    ;; argument positions are type specified. Treat T specially
-    ;; in the usual sort of way. For efficiency don't bother to
-    ;; keep specialized-argument-positions sorted, rather depend
-    ;; on our caller to do that.
-    (let ((pos 0))
-      (dolist (type-spec (method-specializers method))
-        (unless (eq type-spec *the-class-t*)
-          (pushnew pos specialized-argument-positions :test #'eq))
-        (incf pos)))
-    ;; Finally merge the values for this method into the values
-    ;; for the exisiting methods and return them. Note that if
-    ;; num-of-requireds is NIL it means this is the first method
-    ;; and we depend on that.
-    (values (min (or number-of-requireds requireds) requireds)
-            (or restp
-                (and number-of-requireds (/= number-of-requireds requireds)))
-            specialized-argument-positions)))
-
 (defmethod generic-function-argument-precedence-order
     ((gf standard-generic-function))
   (aver (eq **boot-state** 'complete))
@@ -840,40 +778,10 @@
         (map-all-generic-functions #'update-c-a-m-gf-info))
     (setq *old-c-a-m-gf-methods* methods)))
 
-(defun update-gf-info (gf)
-  (update-c-a-m-gf-info gf)
-  (update-gf-simple-accessor-type gf))
-
 (defun update-c-a-m-gf-info (gf)
   (unless (early-gf-p gf)
     (setf (gf-info-c-a-m-emf-std-p (gf-arg-info gf))
           (standard-compute-applicable-methods-p gf))))
-
-(defun update-gf-simple-accessor-type (gf)
-  (let ((arg-info (gf-arg-info gf)))
-    (setf (gf-info-simple-accessor-type arg-info)
-          (let* ((methods (generic-function-methods gf))
-                 (class (and methods (class-of (car methods))))
-                 (type
-                  (and class
-                       (cond ((or (eq class *the-class-standard-reader-method*)
-                                  (eq class *the-class-global-reader-method*))
-                              'reader)
-                             ((or (eq class *the-class-standard-writer-method*)
-                                  (eq class *the-class-global-writer-method*))
-                              'writer)
-                             ((eq class *the-class-global-boundp-method*)
-                              'boundp)
-                             ((eq class *the-class-global-makunbound-method*)
-                              'makunbound)))))
-            (when (and (gf-info-c-a-m-emf-std-p arg-info)
-                       type
-                       (dolist (method (cdr methods) t)
-                         (unless (eq class (class-of method)) (return nil)))
-                       (eq (generic-function-method-combination gf)
-                           *standard-method-combination*))
-              type)))))
-
 
 ;;; CMUCL (Gerd's PCL, 2002-04-25) comment:
 ;;;
@@ -1456,19 +1364,6 @@
                    :function (set-fun-name function `(sdfun-method ,name))
                    :arg-info fmc-arg-info))))))))))
 
-(define-load-time-global *show-make-unordered-methods-emf-calls* nil)
-
-(defun make-unordered-methods-emf (generic-function methods)
-  (when *show-make-unordered-methods-emf-calls*
-    (format t "~&make-unordered-methods-emf ~S~%"
-            (generic-function-name generic-function)))
-  (lambda (&rest args)
-    (let* ((types (types-from-args generic-function args 'eql))
-           (smethods (sort-applicable-methods generic-function
-                                              methods
-                                              types))
-           (emf (get-effective-method-function generic-function smethods)))
-      (invoke-emf emf args))))
 
 ;;; The value returned by compute-discriminating-function is a function
 ;;; object. It is called a discriminating function because it is called

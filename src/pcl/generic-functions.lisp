@@ -52,8 +52,6 @@
 
 (defgeneric long-method-combination-function (long-method-combination))
 
-(defgeneric method-combination-documentation (standard-method-combination))
-
 (defgeneric method-combination-options (standard-method-combination))
 
 (defgeneric method-combination-type-name (standard-method-combination))
@@ -168,9 +166,6 @@
 
 (defgeneric (setf slot-definition-type) (new-value slot-definition))
 
-(defgeneric (setf slot-definition-writer-function)
-  (new-value effective-slot-definition))
-
 (defgeneric (setf slot-definition-writers) (new-value slot-definition))
 
 ;;;; 1 argument
@@ -196,8 +191,6 @@
 (defgeneric compute-default-initargs (class))
 
 (defgeneric compute-discriminating-function (gf))
-
-(defgeneric compute-discriminating-function-arglist-info (generic-function))
 
 (defgeneric compute-slots (class))
 
@@ -237,7 +230,6 @@
 
 (defgeneric specializer-method-holder (specializer &optional create))
 
-(defgeneric update-constructors (class))
 
 ;;;; 2 arguments
 
@@ -250,10 +242,6 @@
 (defgeneric add-method (generic-function method))
 
 (defgeneric (setf class-slot-cells) (new-value class))
-
-(defgeneric class-slot-value (class slot-name))
-
-(defgeneric compatible-meta-class-change-p (class proto-new-class))
 
 (defgeneric compute-applicable-methods (generic-function arguments))
 
@@ -314,9 +302,6 @@ protocol. Interface subject to change."))
 
 (defgeneric slot-accessor-std-p (slotd type))
 
-;;; This controls DESCRIBE-OBJECT (SLOT-OBJECT STREAM) behavior.
-(defgeneric slots-to-inspect (class object))
-
 (defgeneric unparse-specializer-using-class (generic-function specializer))
 
 (defgeneric validate-superclass (class superclass))
@@ -325,8 +310,6 @@ protocol. Interface subject to change."))
 
 
 ;;;; 3 arguments
-
-(defgeneric (setf class-slot-value) (nv class slot-name))
 
 ;;; CMUCL comment (from Gerd Moellmann/Pierre Mai, 2002-10-19):
 ;;;

@@ -519,16 +519,6 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
                 generic-function t classes-list new-class)))
     (make-caching-dfun generic-function cache)))
 
-(defun insure-caching-dfun (gf)
-  (multiple-value-bind (nreq applyp metatypes nkeys)
-      (get-generic-fun-info gf)
-    (declare (ignore nreq nkeys))
-    (when (and metatypes
-               (not (null (car metatypes)))
-               (dolist (mt metatypes nil)
-                 (unless (eq mt t) (return t))))
-      (get-dfun-constructor 'emit-caching metatypes applyp))))
-
 (defun use-constant-value-dfun-p (gf &optional boolean-values-p)
   (multiple-value-bind (nreq applyp metatypes nkeys)
       (get-generic-fun-info gf)
@@ -1189,14 +1179,6 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
          (accessor-class (case accessor-type
                            ((reader boundp makunbound) (car classes))
                            (writer (cadr classes)))))
-    (accessor-values-internal accessor-type accessor-class methods)))
-
-(defun accessor-values1 (gf accessor-type accessor-class)
-  (let* ((type `(class-eq ,accessor-class))
-         (types (ecase accessor-type
-                  ((reader boundp makunbound) `(,type))
-                  (writer `(t ,type))))
-         (methods (compute-applicable-methods-using-types gf types)))
     (accessor-values-internal accessor-type accessor-class methods)))
 
 (defun accessor-values-internal (accessor-type accessor-class methods)
