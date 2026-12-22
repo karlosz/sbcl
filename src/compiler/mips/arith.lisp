@@ -250,7 +250,8 @@
     (cond
       ((< count -31) (move result zero-tn))
       ((< count 0) (inst srl result number (min (- count) 31)))
-      ((> count 0) (inst sll result number (min count 31)))
+      ((> count 31) (move result zero-tn))
+      ((> count 0) (inst sll result number count))
       (t (bug "identity ASH not transformed away")))))
 
 (define-vop (ash-c/signed=>signed)
@@ -264,7 +265,8 @@
   (:generator 1
     (cond
       ((< count 0) (inst sra result number (min (- count) 31)))
-      ((> count 0) (inst sll result number (min count 31)))
+      ((> count 31) (move result zero-tn))
+      ((> count 0) (inst sll result number count))
       (t (bug "identity ASH not transformed away")))))
 
 (macrolet ((def (name sc-type type result-type cost)
