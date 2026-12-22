@@ -1843,6 +1843,13 @@ handled by any other handler, it will be muffled.")
        (satisfies uninteresting-generic-function-redefinition-p)
        (satisfies uninteresting-method-redefinition-p)))
 
+(setf (car **initial-handler-clusters**)
+      `((,(find-classoid-cell 'warning)
+         . ,(named-lambda "MAYBE-MUFFLE" (warning)
+              (when (muffle-warning-p warning)
+                (muffle-warning warning))))
+        (,(find-classoid-cell 'step-condition) . sb-impl::invoke-stepper)))
+
 (define-condition redefinition-with-deftransform (redefinition-warning)
   ((transform :initarg :transform
               :reader redefinition-with-deftransform-transform))
