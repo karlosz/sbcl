@@ -250,8 +250,6 @@
 
 (defgeneric compute-effective-slot-definition-initargs (class direct-slotds))
 
-(defgeneric describe-object (object stream))
-
 (defgeneric direct-slot-definition-class (class &rest initargs))
 
 (defgeneric effective-slot-definition-class (class &rest initargs))
