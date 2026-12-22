@@ -140,6 +140,10 @@ extern int dynamic_values_bytes;
 
 #ifndef LISP_FEATURE_SB_THREAD
 # define ASSIGN_CURRENT_THREAD(dummy)
+#elif defined LISP_FEATURE_GCC_TLS && defined LISP_FEATURE_DARWIN
+/* Lisp code can find a pthread key's value without calling C. */
+extern pthread_key_t current_thread_key;
+# define ASSIGN_CURRENT_THREAD(x) pthread_setspecific(current_thread_key, current_thread = x)
 #elif defined LISP_FEATURE_GCC_TLS
 # define ASSIGN_CURRENT_THREAD(x) current_thread = x
 #elif !defined LISP_FEATURE_WIN32
@@ -183,7 +187,11 @@ extern int dynamic_values_bytes;
 
 #ifdef LISP_FEATURE_SB_THREAD
 # ifdef LISP_FEATURE_GCC_TLS
-extern __thread struct thread *current_thread;
+extern __thread struct thread *current_thread
+#  ifdef __ELF__ // so that THREAD_OFFSET is constant in libsbcl.so
+    __attribute__((tls_model("initial-exec")))
+#  endif
+    ;
 # elif !defined LISP_FEATURE_WIN32
 extern pthread_key_t current_thread;
 #endif

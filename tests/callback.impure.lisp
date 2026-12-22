@@ -587,3 +587,16 @@
     (loop for callback in callbacks
           for i from 0
           do (assert (= (alien-funcall callback 1000) (+ 1000 i))))))
+
+;;; These pop their arguments.
+#+x86
+(with-test (:name :stdcall-callbacks)
+  (let ((integer (sb-alien::alien-lambda (:stdcall (signed 64)) ((x int) (y (signed 64)))
+                   (- y x)))
+        (float (sb-alien::alien-lambda (:stdcall double) ((x double) (y float))
+                 (- x y)))
+        (none (sb-alien::alien-lambda (:stdcall int) () 5)))
+    (dotimes (i 1000)
+      (assert (= (alien-funcall integer i (ash 1 40)) (- (ash 1 40) i)))
+      (assert (= (alien-funcall float 3d0 1f0) 2d0))
+      (assert (= (alien-funcall none) 5)))))

@@ -1160,7 +1160,7 @@ handle_exception_ex(EXCEPTION_RECORD *exception_record,
  *   Exceptions Work on Windows"
  *
  * On x86, this function is always invoked by frame-based exception handlers,
- * either the one established by call_into_lisp in x86-assem.S or the top-level
+ * either the one established by call_into_lisp or the top-level
  * handler established by wos_install_interrupt_handlers().
  *
  * On x86-64, this function may be invoked by the frame-based exception handler
