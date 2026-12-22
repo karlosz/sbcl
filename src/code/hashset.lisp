@@ -20,8 +20,6 @@
 (eval-when ()
   (pushnew :hashset-debug sb-xc:*features*))
 
-(define-load-time-global *hashset-print-statistics* nil)
-
 ;;; TODO: teach GC about these hashsets so that we can do something
 ;;; with address-sensitive (EQ and EQL) hashing.
 ;;; Then we can implement XSET in terms of this hashset.
@@ -305,14 +303,6 @@
            (new-capacity (max 64 (power-of-two-ceiling (* count 2))))
            (new-storage
             (allocate-hashset-storage new-capacity (hashset-weakp hashset))))
-
-      ;; This can be removed
-      (when *hashset-print-statistics*
-        (multiple-value-bind (mean-psl histo) (hashset-statistics old-storage)
-          (let ((*print-length* nil)
-                (*print-pretty* nil))
-            (format *error-output* "~&rehash: size=(~D -> ~D), ~D avg=~f~%"
-                    old-capacity new-capacity histo mean-psl))))
 
       (do ((i (1- old-capacity) (1- i))
            (n-inserted 0)
