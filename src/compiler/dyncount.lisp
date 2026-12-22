@@ -21,7 +21,9 @@
   for
   (costs (missing-arg) :type (simple-array (unsigned-byte 32) (*)))
   (counts (missing-arg) :type (simple-array (unsigned-byte 32) (*))))
-(!set-load-form-method dyncount-info (:target))
+#-sb-xc-host
+(defmethod make-load-form ((info dyncount-info) &optional env)
+  (make-load-form-saving-slots info :environment env))
 
 (defprinter (dyncount-info)
   for

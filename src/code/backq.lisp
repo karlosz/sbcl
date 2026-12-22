@@ -31,7 +31,11 @@
 (defun comma-constructor (x)
   (svref #(unquote unquote-nsplice unquote-splice) (comma-kind x)))
 (defun comma-splicing-p (comma) (not (zerop (comma-kind comma))))
-(!set-load-form-method comma (:host :xc :target))
+#+sb-xc-host ; (for the host's compiler too)
+(defmethod cl:make-load-form ((comma comma) &optional env)
+  (cl:make-load-form-saving-slots comma :environment env))
+(defmethod make-load-form ((comma comma) &optional env)
+  (make-load-form-saving-slots comma :environment env))
 
 (declaim (type (and fixnum unsigned-byte) *backquote-depth*))
 (defvar *backquote-depth* 0 "how deep we are into backquotes")

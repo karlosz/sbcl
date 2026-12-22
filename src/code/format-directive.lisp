@@ -110,8 +110,7 @@
 (defstruct (fmt-control-proxy (:constructor make-fmt-control-proxy
                                   (string symbols)))
   string symbols)
-(!set-load-form-method fmt-control-proxy (:xc :target)
-  (lambda (self env)
-    (declare (ignore env))
-    `(make-fmt-control ,(fmt-control-proxy-string self)
-                       ',(fmt-control-proxy-symbols self))))
+(defmethod make-load-form ((self fmt-control-proxy) &optional env)
+  (declare (ignore env))
+  `(make-fmt-control ,(fmt-control-proxy-string self)
+                     ',(fmt-control-proxy-symbols self)))

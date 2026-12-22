@@ -637,10 +637,6 @@ possibly temporarily, because it might be used internally.")
    "DEF!STRUCT" "DEF!TYPE"
    "*!REMOVABLE-SYMBOLS*"
 
-   ;; MAKE-LOAD-FORM methods for the host, cross-compiler and target
-
-   "!SET-LOAD-FORM-METHOD"
-
    ;; stuff for hinting to the compiler
 
    "NAMED-DS-BIND"

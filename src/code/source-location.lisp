@@ -21,7 +21,11 @@
   ;; This is null if the definition was not compiled from a file.
   (namestring nil :type (or string null) :read-only t)
   (indices 0 :type integer :read-only t))
-(!set-load-form-method definition-source-location (:host :xc :target))
+#+sb-xc-host ; (for the host's compiler too)
+(defmethod cl:make-load-form ((location definition-source-location) &optional env)
+  (cl:make-load-form-saving-slots location :environment env))
+(defmethod make-load-form ((location definition-source-location) &optional env)
+  (make-load-form-saving-slots location :environment env))
 (def!struct (definition-source-location+plist
              (:include definition-source-location)
              (:constructor %make-full-definition-source-location

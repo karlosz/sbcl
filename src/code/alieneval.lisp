@@ -1102,7 +1102,8 @@
             "~S ~S"
             (alien-record-field-type field)
             (alien-record-field-name field))))
-(!set-load-form-method alien-record-field (:xc :target))
+(defmethod make-load-form ((field alien-record-field) &optional env)
+  (make-load-form-saving-slots field :environment env))
 
 (define-alien-type-class (record :include mem-block)
   (kind :struct :type (member :struct :union) :read-only t)
@@ -1523,7 +1524,8 @@
   ;; Must this local alien be forced into memory? Using the ADDR macro
   ;; on a local alien will set this.
   (force-to-memory-p nil :type (member t nil)))
-(!set-load-form-method local-alien-info (:xc :target))
+(defmethod make-load-form ((info local-alien-info) &optional env)
+  (make-load-form-saving-slots info :environment env))
 (defmethod print-object ((info local-alien-info) stream)
   (print-unreadable-object (info stream :type t)
     (format stream
@@ -1775,12 +1777,9 @@
        (if (every #'acyclic-type-p types)
            `(make-alien-values-type
              :values (list ,@(mapcar #'make-type-load-form types))))))))
-(!set-load-form-method alien-type (:xc)
-  (lambda (self env)
-    (declare (ignore env))
-    (aver (acyclic-type-p self))
-    (let ((form (make-type-load-form self)))
-      (the (not null) form))))
+(defmethod make-load-form ((type alien-type) &optional env)
+  (or (make-type-load-form type)
+      (make-load-form-saving-slots type :environment env)))
 
 (defun show-alien-type-caches ()
   (dolist (var *alien-type-hashsets*)

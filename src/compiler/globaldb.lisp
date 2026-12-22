@@ -473,7 +473,8 @@
   (alien-name (missing-arg) :type simple-string)
   ;; Data or code?
   (datap (missing-arg) :type boolean))
-(!set-load-form-method heap-alien-info (:xc :target))
+(defmethod make-load-form ((info heap-alien-info) &optional env)
+  (make-load-form-saving-slots info :environment env))
 
 (in-package "SB-IMPL")
 (define-info-type (:variable :alien-info)

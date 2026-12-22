@@ -53,37 +53,6 @@
                (makunbound '*!cold-init-forms*)))
   #-sb-xc (declare (ignore name)))
 
-(defmacro !set-load-form-method (class-name usable-by &optional method)
-  ;; If USABLE-BY is:
-  ;;  :host   - the host compiler can execute this M-L-F method
-  ;;  :xc     - the cross-compiler can execute this M-L-F method
-  ;;  :target - the target compiler can execute this M-L-F method
-  (assert (and usable-by
-               (every (lambda (x) (member x '(:host :xc :target)))
-                      usable-by)))
-  (multiple-value-bind (host-expr target-expr)
-      (case method
-        ((nil) ; default
-         (values '(cl:make-load-form-saving-slots obj :environment env)
-                 '(make-load-form-saving-slots obj :environment env)))
-        (t
-         (assert (not (member :host usable-by)))
-         (values nil `(funcall ,method obj env))))
-    `(progn
-       ,@(when (or #+sb-xc-host (member :host usable-by))
-           `((defmethod cl:make-load-form ((obj ,class-name) &optional env)
-               ,host-expr)))
-       ,@(when (or #+sb-xc-host (member :xc usable-by))
-           ;; Use the host's CLOS implementation to select the target's method.
-           `((defmethod make-load-form ((obj ,class-name) &optional env)
-               (declare (ignorable obj env))
-               ,target-expr)))
-       ,@(when (or #-sb-xc-host (member :target usable-by))
-           ;; Use the target's CLOS implementation
-           `((defmethod make-load-form ((obj ,class-name) &optional env)
-               (declare (ignorable obj env))
-               ,target-expr))))))
-
 (defvar *dont-shake* ())
 
 ;;; Tell the tree shaker not to delete SYMBOLS.

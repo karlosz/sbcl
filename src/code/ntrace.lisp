@@ -101,7 +101,8 @@ at 0.")
   (break-after nil)
   ;; list of null environment forms
   (print-after () :type list))
-(!set-load-form-method trace-info (:target))
+(defmethod make-load-form ((info trace-info) &optional env)
+  (make-load-form-saving-slots info :environment env))
 
 
 ;;;; utilities

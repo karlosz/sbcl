@@ -47,10 +47,6 @@
              (layout-classoid object)))
     `(classoid-layout (find-classoid ',pname))))
 
-(defmethod make-load-form ((object sb-alien-internals:alien-type) &optional env)
-  (or (sb-alien::make-type-load-form object)
-      (make-load-form-saving-slots object :environment env)))
-
 ;; FIXME: this seems wrong. NO-APPLICABLE-METHOD should be signaled.
 (defun dont-know-how-to-dump (object)
   (error "~@<don't know how to dump ~S (default ~S method called).~>"

@@ -195,7 +195,11 @@
 (sb-c:define-source-transform dsd-index (dsd)
   `(truly-the index (ash (dsd-bits ,dsd) ,(- sb-vm:dsd-index-shift))))
 
-(!set-load-form-method defstruct-slot-description (:host :xc :target))
+#+sb-xc-host ; (for the host's compiler too)
+(defmethod cl:make-load-form ((dsd defstruct-slot-description) &optional env)
+  (cl:make-load-form-saving-slots dsd :environment env))
+(defmethod make-load-form ((dsd defstruct-slot-description) &optional env)
+  (make-load-form-saving-slots dsd :environment env))
 (defmethod print-object ((x defstruct-slot-description) stream)
   (print-unreadable-object (x stream :type t)
     (prin1 (dsd-name x) stream)))

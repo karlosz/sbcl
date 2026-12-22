@@ -88,11 +88,10 @@
 (defprinter (primitive-type)
   name)
 
-(!set-load-form-method primitive-type (:xc :target)
-                       (lambda (sc env)
-                         (declare (ignore env))
-                         `(locally (declare (notinline primitive-type-or-lose))
-                            (primitive-type-or-lose ',(primitive-type-name sc)))))
+(defmethod make-load-form ((self primitive-type) &optional env)
+  (declare (ignore env))
+  `(locally (declare (notinline primitive-type-or-lose))
+     (primitive-type-or-lose ',(primitive-type-name self))))
 
 ;;;; IR1 annotations used for IR2 conversion
 
@@ -848,11 +847,11 @@
   ;; to be a power of two.
   (size-alignment 1 :type index :read-only t))
 
-(!set-load-form-method storage-base (:xc #+sb-devel :target)
-                       (lambda (sc env)
-                         (declare (ignore env))
-                         `(locally (declare (notinline sb-or-lose))
-                            (sb-or-lose ',(sb-name sc)))))
+#+(or sb-xc-host sb-devel)
+(defmethod make-load-form ((self storage-base) &optional env)
+  (declare (ignore env))
+  `(locally (declare (notinline sb-or-lose))
+     (sb-or-lose ',(sb-name self))))
 
 ;;; A FINITE-SB holds information needed by the packing algorithm for
 ;;; finite SBs.
@@ -989,11 +988,10 @@
   ;; by spilling a lot.
   (reserve-locations (missing-arg) :type sc-locations :read-only t))
 
-(!set-load-form-method storage-class (:xc :target)
-                       (lambda (sc env)
-                         (declare (ignore env))
-                         `(locally (declare (notinline sc-or-lose))
-                            (sc-or-lose ',(sc-name sc)))))
+(defmethod make-load-form ((self storage-class) &optional env)
+  (declare (ignore env))
+  `(locally (declare (notinline sc-or-lose))
+     (sc-or-lose ',(sc-name self))))
 
 (defprinter (storage-class :conc-name "SC-")
   name)

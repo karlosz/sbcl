@@ -84,7 +84,11 @@
   ;; NIL if the option was given with no argument.
   (printer-fname nil :type (or cons symbol)))
 (declaim (freeze-type defstruct-description))
-(!set-load-form-method defstruct-description (:host :xc :target))
+#+sb-xc-host ; (for the host's compiler too)
+(defmethod cl:make-load-form ((dd defstruct-description) &optional env)
+  (cl:make-load-form-saving-slots dd :environment env))
+(defmethod make-load-form ((dd defstruct-description) &optional env)
+  (make-load-form-saving-slots dd :environment env))
 
 ;;;; basic LAYOUT stuff
 
@@ -526,10 +530,10 @@
   ;; PCL class, if any
   (pcl-class nil))
 (declaim (freeze-type classoid-cell))
-(!set-load-form-method classoid-cell (:target)
-  (lambda (self env)
-    (declare (ignore env))
-    `(find-classoid-cell ',(classoid-cell-name self) :create t)))
+#-sb-xc-host ; (genesis makes the cross-compiler's)
+(defmethod make-load-form ((cell classoid-cell) &optional env)
+  (declare (ignore env))
+  `(find-classoid-cell ',(classoid-cell-name cell) :create t))
 
 ;;;; PCL stuff
 
