@@ -501,7 +501,6 @@ possibly temporarily, because it might be used internally.")
    ;; useful for DX keys that should persist to the heap
    "ENSURE-HEAP-LIST"
    "SYS-COPY-STRUCT"
-   "SYS-TLAB-ADJOIN-EQ"
    "SYS-TLAB-APPEND2"
    "SYS-TLAB-COPY-LIST"
 

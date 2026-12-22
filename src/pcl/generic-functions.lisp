@@ -12,8 +12,6 @@
 
 (defgeneric accessor-method-slot-definition (standard-accessor-method))
 
-(defgeneric class-can-precede-list (pcl-class))
-
 (defgeneric class-defstruct-constructor (structure-class))
 
 (defgeneric class-defstruct-form (structure-class))

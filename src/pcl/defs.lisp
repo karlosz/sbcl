@@ -616,9 +616,6 @@
    (cpl-available-p
     :reader cpl-available-p
     :initform nil)
-   (can-precede-list
-    :initform ()
-    :reader class-can-precede-list)
    (incompatible-superclass-list
     :initform ()
     :accessor class-incompatible-superclass-list)

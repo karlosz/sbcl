@@ -1036,22 +1036,7 @@
          ;;   is called on CMUCL.
          (setf (slot-value class '%class-precedence-list) cpl
                (slot-value class 'cpl-available-p) t)
-         (%force-cache-flushes class)))
-  (update-class-can-precede-p cpl))
-
-(defun update-class-can-precede-p (cpl)
-  (when cpl
-    (let ((first (car cpl)))
-      (dolist (c (cdr cpl))
-        ;; This is (PUSHNEW c (SLOT-VALUE FIRST 'can-precede-list) :TEST #'EQ)))
-        ;; but avoids consing in an arena. Perhaps the ADJOIN transform could sense
-        ;; whether to change %ADJOIN-EQ to SYS-TLAB-ADJOIN-EQ ?
-        (with-slots (can-precede-list) first
-          (setf can-precede-list (sys-tlab-adjoin-eq c can-precede-list)))))
-    (update-class-can-precede-p (cdr cpl))))
-
-(defun class-can-precede-p (class1 class2)
-  (member class2 (class-can-precede-list class1) :test #'eq))
+         (%force-cache-flushes class))))
 
 ;;; This is called from %UPDATE-SLOTS to check if slot layouts are compatible.
 ;;;
