@@ -1030,7 +1030,7 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
   (let ((methods (generic-function-methods gf))
         (all-index nil)
         (no-class-slots-p t)
-        (classes nil)) ; TABLE's keys, in the order found
+        (classes nil))
     ;; class -> {(specl slotd)}
     (dolist (method methods)
       (let* ((specializers (method-specializers method))

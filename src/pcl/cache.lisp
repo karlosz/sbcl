@@ -490,7 +490,6 @@
         ;; wrapped around
         (return-from cache-has-invalid-entries-p nil)))))
 
-;;; (of CLASSES, TABLE's keys, in their order, not the hash table's)
 (defun hash-table-to-cache (table classes &key value key-count)
   (let ((cache (make-cache :key-count key-count :value value
                            :size (length classes))))
