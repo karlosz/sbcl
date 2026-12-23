@@ -141,7 +141,71 @@ these locations from the methods that also describe calls to C functions.
 
 @end itemize
 
+The entry routine is in @file{src/assembly/call-in.lisp}. Its machine-dependent
+parts are in the @file{tramps.lisp} of each backend.
+
+@subsection The Lisp Function
+
+@code{SB-C::%ALIEN-CALLBACK} converts a lambda expression to a function whose
+external entry point has a variable for each register that C passes an argument
+in, and one for the address of the arguments on the stack. It doesn't expect an
+argument count. @code{SB-C::CALLBACK-ARG-TNS} returns the locations of the
+variables, and @code{SB-C::CALLBACK-TNS} those of the results.
+
+On some backends, C passes arguments in registers where the GC expects objects.
+The entry routine moves these arguments to other registers.
+
+@subsection Finding the Thread
+
+Where possible, the entry routine reads the thread-local variable
+@code{current_thread} without calling C. Its offset from the C library's thread
+pointer is in the static symbol @code{SB-VM::CURRENT-THREAD-OFFSET}. On other
+platforms, the entry routine saves the arguments and calls
+@code{find_lisp_thread}.
+
 When a foreign thread (i.e. a native thread created by foreign code
 which doesn't yet have a Lisp thread structure associated with it) calls
 a callback, the Lisp runtime must associate a Lisp thread structure to
-it before entering Lisp.
+it before entering Lisp:
+
+@enumerate
+@item
+The entry routine stores the argument registers in a frame, and passes the frame
+to @code{callback_in_foreign_thread}.
+
+@item
+This makes the thread structure and calls
+@code{SB-THREAD::ENTER-FOREIGN-CALLBACK}, which starts the Lisp thread.
+
+@item
+In that thread, the assembly routine @code{SB-VM::CALL-ALIEN-CALLBACK} loads the
+argument registers from the frame, calls the function, and stores the result
+registers in the frame.
+
+@item
+The Lisp thread ends, and the entry routine returns the results to C.
+@end enumerate
+
+@subsection Calls from the Runtime
+
+The runtime calls Lisp functions with @code{funcall0} to @code{funcall3}. They
+use the assembly routine @code{SB-VM::CALL-INTO-LISP}, which makes a full call
+with the arguments from a vector and returns the first value.
+
+@subsection Porting
+
+Define the functions that @file{src/assembly/call-in.lisp} lists in
+@file{tramps.lisp}, and these in @file{c-call.lisp}:
+
+@table @code
+@item SB-VM::ASSEMBLE-CALLBACK-STUB
+emits the stub.
+
+@item SB-VM::CALLBACK-STACK-ARGS-TN
+returns the location where the entry routine leaves the address of the arguments
+on the stack.
+
+@item SB-VM::MOVE-CALLBACK-ARGUMENT-TN
+changes the location of an argument that the entry routine moves. This is only
+needed if calls to C have the argument in the same register as C does.
+@end table

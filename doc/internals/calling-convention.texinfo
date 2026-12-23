@@ -20,8 +20,8 @@ useful when attempting to improve the situation further, mostly
 written immediately after having made a dent in the problem.
 
 Assumptions about the calling convention are embedded throughout the
-system. The runtime knows how to call in to Lisp and receive a value
-from Lisp, the assembly-routines have intimate knowledge of what
+system. The assembly-routines know how to call in to Lisp from C
+(@pxref{Callbacks}) and have intimate knowledge of what
 registers are involved in a call situation,
 @file{src/compiler/target/call.lisp} contains the VOPs involved in
 implementing function call/return, and
