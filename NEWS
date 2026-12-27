@@ -1,5 +1,9 @@
 ;;;; -*- coding: utf-8; fill-column: 78 -*-
 
+changes relative to sbcl-2.7.0:
+  * optimization: stepping through a &REST argument, for example with DOLIST,
+    LOOP or MAPC, no longer allocates the list if nothing else needs it.
+
 changes relative to sbcl-2.6.11:
   * platform support: breakpoint (and breakpoint-based tracing and stepping)
     support has now been added to riscv, loongarch, and arm, and has been
