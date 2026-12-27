@@ -1751,7 +1751,6 @@ is a good idea, but see SB-SYS re. blurring of boundaries.")
            "DEFINED-FTYPE-MATCHES-DECLARED-FTYPE-P"
            "!DEFSTRUCT-WITH-ALTERNATE-METACLASS" "DESCEND-INTO"
            "DIVISION-BY-ZERO-ERROR"
-           "DO-REST-ARG"
            "DO-INSTANCE-TAGGED-SLOT"
            "DO-LAYOUT-BITMAP"
            "DOUBLE-FLOAT-EXPONENT"
