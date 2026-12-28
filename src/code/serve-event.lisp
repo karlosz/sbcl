@@ -503,7 +503,12 @@ happened and NIL otherwise. Timeout 0 means polling without waiting."
                ;; handler to index into the C array was necessarily clobbered.
                (loop for handler in list
                      for fd-index across map
-                     for revents = (if fd-index (slot (deref fds fd-index) 'sb-unix:revents) 0)
+                     for revents
+                       = (if fd-index
+                             (slot (deref (the (alien (* (struct sb-unix:pollfd))) fds)
+                                          fd-index)
+                                   'sb-unix:revents)
+                             0)
                      when (logtest revents sb-unix:pollnval)
                      collect handler into bad
                      ;; James Knight says that if POLLERR is set, user code

@@ -92,3 +92,15 @@
               (make-handler :input 2 #'car)
               (make-handler :input 9 #'car)
               (make-handler :input 55 #'car))))
+
+;;; Each event was read by a function that the evaluator made.
+#+os-provides-poll
+(with-test (:name (sb-sys:serve-event :no-consing))
+  (multiple-value-bind (in out) (sb-unix:unix-pipe)
+    (unwind-protect
+         (progn
+           (sb-unix:unix-write out (make-array 1 :element-type '(unsigned-byte 8)) 0 1)
+           (sb-sys:with-fd-handler (in :input #'identity)
+             (ctu:assert-no-consing (sb-sys:serve-event 0))))
+      (sb-unix:unix-close in)
+      (sb-unix:unix-close out))))
