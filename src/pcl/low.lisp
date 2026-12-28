@@ -199,6 +199,7 @@
 
 (sb-impl:define-thread-local *compiling-optimized-constructor* nil)
 (sb-impl:define-thread-local *rebound-effective-method-gensyms*)
+(define-load-time-global *global-effective-method-gensyms* ())
 (sb-impl:define-thread-local *typecheck-stack* nil)
 (sb-impl:define-thread-local *allow-forward-referenced-classes-in-cpl-p* nil)
 (sb-impl:define-thread-local *in-obsolete-instance-trap* nil)

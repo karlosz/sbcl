@@ -56,51 +56,76 @@
                                  ,type nil nil))))))))
     (select)))
 
-;;;; The rest of this file is dead code as long as *optimize-cache-functions-p*
-;;;; is true, which it currently _always_ is.
+;;;; The rest of this file is for shapes that are not compiled yet.
 
-(defun emit-checking-or-caching-function (cached-emf-p return-value-p metatypes applyp)
-  (emit-checking-or-caching-function-preliminary
-   cached-emf-p return-value-p metatypes applyp))
+;;; Return a function like #'(LAMBDA (&REST ARGS) FORM), but which checks the
+;;; number of arguments.
+(defmacro general-dfun ((args nreq applyp name) form)
+  `(lambda (&rest ,args)
+     (declare #.*optimize-speed*)
+     (if (let ((count (length ,args)))
+           (if ,applyp (>= count ,nreq) (= count ,nreq)))
+         ,form
+         (wrong-argument-count ,name ,args))))
 
-(defun emit-checking-or-caching-function-preliminary
-    (cached-emf-p return-value-p metatypes applyp)
-  (declare (ignore applyp))
-  (if cached-emf-p
-      (lambda (cache miss-fn)
-        (declare (type function miss-fn))
-        #'(lambda (&rest args)
-            (declare #.*optimize-speed*)
-            (with-dfun-wrappers (args metatypes)
-              (dfun-wrappers invalid-wrapper-p)
-              (apply miss-fn args)
-              (if invalid-wrapper-p
-                  (apply miss-fn args)
-                  (multiple-value-bind (not-in-cache emf)
-                      (probe-cache cache dfun-wrappers)
-                    (if (eq emf not-in-cache)
-                        (apply miss-fn args)
-                        (if return-value-p
-                            emf
-                            (invoke-emf emf args))))))))
-      (lambda (cache emf miss-fn)
-        (declare (type function miss-fn))
-        #'(lambda (&rest args)
-            (declare #.*optimize-speed*)
-            (with-dfun-wrappers (args metatypes)
-              (dfun-wrappers invalid-wrapper-p)
-              (apply miss-fn args)
-              (if invalid-wrapper-p
-                  (apply miss-fn args)
-                  (let ((found-p (probe-cache cache dfun-wrappers)))
-                    (if found-p
-                        (invoke-emf emf args)
-                        (if return-value-p
-                            t
-                            (apply miss-fn args))))))))))
+;;; Let a function with NAME check the number of ARGS, for the error, its
+;;; restarts and the backtrace to be those of a compiled function.
+(defun wrong-argument-count (name args)
+  (declare (optimize (sb-c::store-closure-debug-pointer 3)))
+  (apply (the function
+              (set-fun-name (if args
+                                (lambda () name)
+                                (lambda (arg) (declare (ignore arg)) name))
+                            name))
+         args))
 
-(defun emit-default-only-function (metatypes applyp)
-  (declare (ignore metatypes applyp))
-  (lambda (emf)
-    (lambda (&rest args)
-      (invoke-emf emf args))))
+(defun emit-checking-or-caching-function
+    (cached-emf-p return-value-p metatypes applyp name)
+  (let ((nreq (length metatypes)))
+    (declare (index nreq))
+    (macrolet ((dfun (hit-form)
+                 `(general-dfun (args nreq applyp name)
+                    (with-dfun-wrappers (args metatypes)
+                      (dfun-wrappers invalid-wrapper-p)
+                      (apply miss-fn args)
+                      (multiple-value-bind (hit-p value)
+                          (unless invalid-wrapper-p
+                            (probe-cache cache dfun-wrappers))
+                        (declare (ignorable value))
+                        (if hit-p
+                            ,hit-form
+                            (apply miss-fn args)))))))
+      (if cached-emf-p
+          (lambda (cache miss-fn)
+            (declare (type function miss-fn))
+            (if return-value-p
+                (dfun value)
+                (dfun (invoke-emf value args))))
+          (lambda (cache emf miss-fn)
+            (declare (type function miss-fn))
+            (if return-value-p
+                (dfun t)
+                (dfun (invoke-emf emf args))))))))
+
+(defun emit-default-only-function (metatypes applyp name)
+  (let ((nreq (length metatypes)))
+    (declare (index nreq))
+    (lambda (emf)
+      (general-dfun (args nreq applyp name)
+        (invoke-emf emf args)))))
+
+;;; Return a function that does what the one from (<generator> <metatypes>
+;;; <applyp>) does, for a generic function with NAME.
+(defun general-dfun-constructor (generator metatypes applyp name)
+  (ecase generator
+    (emit-default-only
+     (emit-default-only-function metatypes applyp `(default-only ,name)))
+    (emit-checking
+     (emit-checking-or-caching-function nil nil metatypes applyp
+                                        `(gf-dispatch ,name)))
+    (emit-caching
+     (emit-checking-or-caching-function t nil metatypes applyp
+                                        `(gf-dispatch ,name)))
+    (emit-constant-value
+     (emit-checking-or-caching-function t t metatypes applyp
+                                        `(gf-dispatch ,name)))))

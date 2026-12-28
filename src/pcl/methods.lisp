@@ -1407,52 +1407,48 @@
    ((and (eq (car net) 'methods) (not function-p))
     (get-effective-method-function1 generic-function (cadr net)))
    (t
-    (let* ((name (generic-function-name generic-function))
+    (let* ((name (list (if function-p 'gf-dispatch 'sdfun-method)
+                       (generic-function-name generic-function)))
            (arg-info (gf-arg-info generic-function))
            (metatypes (arg-info-metatypes arg-info))
            (nargs (length metatypes))
            (applyp (arg-info-applyp arg-info))
-           (fmc-arg-info (cons nargs applyp))
+           (net (ensure-heap-tree net))
            (arglist (if function-p
                         (make-dfun-lambda-list nargs applyp)
-                        (make-fast-method-call-lambda-list nargs applyp))))
-      (multiple-value-bind (cfunction constants)
-          ;; We don't want NAMED-LAMBDA for any expressions handed to FNGEN,
-          ;; because name mismatches will render the hashing ineffective.
-          (get-fun `(lambda ,arglist
-                      (declare (optimize (sb-c::store-closure-debug-pointer 3)))
-                      ,@(unless function-p
-                          `((declare (ignore .pv. .next-method-call.))))
-                      (locally (declare #.*optimize-speed*)
-                        (let ((emf ,net))
-                          ,(make-emf-call nargs applyp 'emf 'dfun))))
-                   #'net-test-converter
-                   #'net-code-converter
-                   (lambda (form)
-                     (net-constant-converter form generic-function)))
-        (lambda (method-alist wrappers)
-          (let* ((alist (list nil))
-                 (alist-tail alist))
-            (dolist (constant constants)
-              (let* ((a (or (dolist (a alist nil)
-                              (when (eq (car a) constant)
-                                (return a)))
-                            (cons constant
-                                  (or (convert-table
-                                       constant generic-function
-                                       method-alist wrappers)
-                                      (convert-methods
-                                       constant generic-function
-                                       method-alist wrappers)))))
-                     (new (list a)))
-                (setf (cdr alist-tail) new)
-                (setf alist-tail new)))
-            (let ((function (apply cfunction (mapcar #'cdr (cdr alist)))))
-              (if function-p
-                  (set-fun-name function `(gf-dispatch ,name))
-                  (make-fast-method-call
-                   :function (set-fun-name function `(sdfun-method ,name))
-                   :arg-info fmc-arg-info))))))))))
+                        (make-fast-method-call-lambda-list nargs applyp)))
+           (constant-converter (lambda (form)
+                                 (net-constant-converter form generic-function)))
+           (maker
+             ;; We don't want NAMED-LAMBDA for any expressions handed to FNGEN,
+             ;; because name mismatches will render the hashing ineffective.
+             (function-maker
+              name
+              `(lambda ,arglist
+                 (declare (optimize (sb-c::store-closure-debug-pointer 3)))
+                 ,@(unless function-p
+                     `((declare (ignore .pv. .next-method-call.))))
+                 (locally (declare #.*optimize-speed*)
+                   (let ((emf ,net))
+                     ,(make-emf-call nargs applyp 'emf 'dfun))))
+              (lambda ()
+                (general-function-generator
+                 net (make-dfun-required-args nargs) nargs applyp
+                 (when function-p name) constant-converter))
+              #'net-test-converter
+              #'net-code-converter
+              constant-converter)))
+      (lambda (method-alist wrappers)
+        (flet ((convert (constant)
+                 (or (convert-table constant generic-function
+                                    method-alist wrappers)
+                     (convert-methods constant generic-function
+                                      method-alist wrappers))))
+          (if function-p
+              (funcall maker #'convert
+                       (lambda (old new)
+                         (replace-dfun generic-function old new)))
+              (make-emf-from-maker maker #'convert (cons nargs applyp)))))))))
 
 (define-load-time-global *show-make-unordered-methods-emf-calls* nil)
 

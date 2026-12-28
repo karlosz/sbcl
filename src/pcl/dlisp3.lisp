@@ -23,8 +23,8 @@
 
 (in-package "SB-PCL")
 
-;;; Constructors for common shapes. The others are compiled when a generic
-;;; function first needs them.
+;;; Constructors for common shapes. The others are compiled when generic
+;;; functions with that shape have been called often.
 (precompile-dfun-constructors
  #.(append
     (loop for shape in '((() nil)
@@ -80,4 +80,4 @@
                          (t class)
                          (class class)
                          (class class class))
-          collect `(emit-constant-value ,shape))))
+          collect `(emit-constant-value ,shape nil))))

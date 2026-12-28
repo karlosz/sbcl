@@ -237,8 +237,6 @@
                                             method-alist wrappers)
             method))))
 
-(defglobal *global-effective-method-gensyms* ())
-
 (defun get-effective-method-gensym ()
   (or (pop *rebound-effective-method-gensyms*)
       ;; There's an obvious race here, but do we care? It may not matter much because:
@@ -388,25 +386,33 @@
   (multiple-value-bind (nreq applyp metatypes nkeys arg-info)
       (get-generic-fun-info generic-function)
     (declare (ignore nkeys arg-info))
-    (let* ((*rebound-effective-method-gensyms*
-            *global-effective-method-gensyms*)
-           (name (if (early-gf-p generic-function)
+    (let* ((name (if (early-gf-p generic-function)
                      (!early-gf-name generic-function)
                      (generic-function-name generic-function)))
            (arg-info (cons nreq applyp))
+           (effective-method (ensure-heap-tree effective-method))
            (effective-method-lambda (expand-effective-method-function
                                      generic-function effective-method)))
-      (multiple-value-bind (cfunction constants)
-          (get-fun effective-method-lambda
-                   (lambda (form)
-                     (memf-test-converter form generic-function
-                                          method-alist-p wrappers-p))
-                   (lambda (form)
-                     (memf-code-converter form generic-function
-                                          metatypes applyp
-                                          method-alist-p wrappers-p))
-                   (lambda (form)
-                     (memf-constant-converter form generic-function)))
+      (let ((maker
+              ;; Generic functions of the same shape share the code, so
+              ;; the name goes on the closure, for backtraces to show.
+              (function-maker
+               `(emf ,name)
+               effective-method-lambda
+               (lambda ()
+                 (general-function-generator
+                  effective-method '() nreq applyp nil
+                  (lambda (form)
+                    (memf-constant-converter form generic-function))))
+               (lambda (form)
+                 (memf-test-converter form generic-function
+                                      method-alist-p wrappers-p))
+               (lambda (form)
+                 (memf-code-converter form generic-function
+                                      metatypes applyp
+                                      method-alist-p wrappers-p))
+               (lambda (form)
+                 (memf-constant-converter form generic-function)))))
         (lambda (method-alist wrappers)
           (flet ((compute-constant (constant)
                    (if (consp constant)
@@ -418,15 +424,71 @@
                                     (funcall fn method-alist wrappers))
                                   (cdr constant)))
                          (t constant))
-                       (case constant
-                         (t constant)))))
-            (let ((fun (apply cfunction
-                              (mapcar #'compute-constant constants))))
-              ;; Generic functions of the same shape share the code, so
-              ;; the name goes on the closure, for backtraces to show.
-              (setq fun (set-fun-name fun `(emf ,name)))
-              (make-fast-method-call :function (maybe-trace-method generic-function nil fun t)
-                                     :arg-info arg-info))))))))
+                       constant)))
+            (make-emf-from-maker
+             maker #'compute-constant arg-info
+             (lambda (function)
+               (maybe-trace-method generic-function nil function t)))))))))
+
+;;; Return a FAST-METHOD-CALL of the function that MAKER, which is from
+;;; FUNCTION-MAKER, makes.
+(defun make-emf-from-maker (maker convert arg-info &optional (wrap #'identity))
+  (declare (function maker wrap))
+  (let ((emf (make-fast-method-call :arg-info arg-info)))
+    (setf (fast-method-call-function emf)
+          (funcall wrap
+                   (funcall maker convert
+                            (lambda (old new)
+                              (declare (ignore old))
+                              (setf (fast-method-call-function emf)
+                                    (sb-thread:barrier (:write)
+                                      (funcall wrap new)))))))
+    emf))
+
+;;; Return a generator for closures that do what FORM does, and its constants,
+;;; which are for the forms that call methods. The first REQUIRED arguments are
+;;; bound to VARIABLES in FORM. A closure is the function of a FAST-METHOD-CALL,
+;;; or a discriminating function if DFUN-NAME is given.
+(defun general-function-generator
+    (form variables required applyp dfun-name constant-converter)
+  (declare (optimize (sb-c::store-closure-debug-pointer 3))
+           (function constant-converter))
+  (let* ((constants '())
+         (function
+           ;; The functions get the list of EMFs in front of the arguments.
+           (form-function
+            form `(.emfs. ,@variables)
+            :converter
+            (lambda (form)
+              (if (eq form '.gf-args.)
+                  #'cdr
+                  (case (and (consp form) (car form))
+                    ((call-method methods unordered-methods)
+                     (let ((index (length constants)))
+                       (setq constants
+                             (append constants
+                                     (funcall constant-converter form)))
+                       (lambda (args)
+                         (invoke-emf (nth index (car args)) (cdr args)))))
+                    (check-applicable-keywords
+                     (destructuring-bind (valid-keys keyargs-start) (cdr form)
+                       (let ((start (+ 1 required keyargs-start))
+                             (valid-keys (if (listp valid-keys)
+                                             (coerce valid-keys 'simple-vector)
+                                             valid-keys)))
+                         (lambda (args)
+                           (apply (lambda (sb-int:&more context count)
+                                    (check-keywords valid-keys context count))
+                                  (nthcdr start args))))))))))))
+    (declare (function function))
+    (values (lambda (&rest emfs)
+              (if dfun-name
+                  (general-dfun (args required applyp dfun-name)
+                    (funcall function (cons emfs args)))
+                  (lambda (.pv. .next-method-call. &rest args)
+                    (declare (ignore .pv. .next-method-call.))
+                    (funcall function (cons emfs args)))))
+            constants)))
 
 (defmacro call-method-list (&rest calls)
   `(progn ,@calls))
@@ -661,35 +723,39 @@
              (when (= index 0)
                (return))))))))
 
-;;; Signal an error unless all keywords are valid or :ALLOW-OTHER-KEYS is true.
+;;; Signal an error unless all keywords are in VALID-KEYS, a vector or T, or
+;;; :ALLOW-OTHER-KEYS is true.
 (defun check-keywords (valid-keys more-context more-count)
-  (declare (simple-vector valid-keys) (index more-count)
+  (declare (type (or simple-vector (eql t)) valid-keys) (index more-count)
            #.*optimize-speed*)
-  (let ((allowp nil)
-        (lose (make-unbound-marker))
-        (index more-count))
-    (declare (index index))
-    (loop
-      (setq index (truly-the index (- index 2)))
-      (let ((key (sb-c::%more-arg more-context index)))
-        (cond ((eq key :allow-other-keys)
-               ;; Only the first one counts.
-               (setq allowp (sb-c::%more-arg more-context
-                                             (truly-the index (1+ index)))))
-              ((loop for valid-key across valid-keys
-                     thereis (eq key valid-key)))
-              (t
-               (setq lose key))))
-      (when (= index 0)
-        (return)))
-    (unless (or allowp (unbound-marker-p lose))
-      (macrolet ((lose ()
-                   (let ((restart (sb-c:make-restart-location)))
-                     `(progn
-                        (sb-c::%unknown-key-arg-error lose ,restart)
-                        (sb-c::restart-point ,restart)))))
-        (lose)))
-    nil))
+  (when (oddp more-count)
+    (sb-c::%odd-key-args-error))
+  (unless (eq valid-keys t)
+    (let ((allowp nil)
+          (lose (make-unbound-marker))
+          (index more-count))
+      (declare (index index))
+      (loop
+        (when (= index 0)
+          (return))
+        (setq index (truly-the index (- index 2)))
+        (let ((key (sb-c::%more-arg more-context index)))
+          (cond ((eq key :allow-other-keys)
+                 ;; Only the first one counts.
+                 (setq allowp (sb-c::%more-arg more-context
+                                               (truly-the index (1+ index)))))
+                ((loop for valid-key across valid-keys
+                       thereis (eq key valid-key)))
+                (t
+                 (setq lose key)))))
+      (unless (or allowp (unbound-marker-p lose))
+        (macrolet ((lose ()
+                     (let ((restart (sb-c:make-restart-location)))
+                       `(progn
+                          (sb-c::%unknown-key-arg-error lose ,restart)
+                          (sb-c::restart-point ,restart)))))
+          (lose)))
+      nil)))
 
 ;;;; the STANDARD method combination type. This is coded by hand
 ;;;; (rather than with DEFINE-METHOD-COMBINATION) for bootstrapping

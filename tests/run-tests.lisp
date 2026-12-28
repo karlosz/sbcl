@@ -309,7 +309,6 @@
       ,(maybe "SB-INTERPRETER" "*LAST-TOPLEVEL-ENV*")
       ,(maybe "SB-SYS" "*THRUPTION-PENDING*")
       ,(maybe "SB-THREAD" "*ALLOCATOR-METRICS*")
-      sb-pcl::*dfun-constructors*
       sb-di::*uncompacted-fun-maps*
       sb-di::*compiled-debug-funs*
       #+win32 sb-impl::*waitable-timer-handle*

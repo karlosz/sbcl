@@ -79,46 +79,57 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
 
 |#
 
-;;; an alist in which each entry is of the form
-;;;   (<generator> . (<subentry> ...)).
-;;; Each subentry is of the form
-;;;   (<args> <constructor>).
-(define-load-time-global *dfun-constructors* ())
+;;; Return a dfun for GENERIC-FUNCTION, made by calling the function from
+;;; (<generator> <metatypes> <applyp>) with ARGUMENTS.
+(defun make-dfun (generic-function generator metatypes applyp &rest arguments)
+  (sb-vm:without-arena "make-dfun"
+    (let* ((args (list (mapcar (lambda (mt) (if (eq mt t) mt 'class))
+                               metatypes)
+                       applyp))
+           (fgen (find-fgen (cons generator args))))
+      (flet ((make-compiled ()
+               (let ((constructor
+                       (compile-fgen fgen (lambda () (apply generator args)))))
+                 (when constructor
+                   (let ((dfun (apply (the function constructor) arguments)))
+                     (if (eq generator 'emit-default-only)
+                         (set-fun-name dfun
+                                       `(default-only ,(generic-function-name
+                                                        generic-function)))
+                         dfun))))))
+        (or (when (fgen-hot-p fgen)
+              (make-compiled))
+            (function-until-hot
+             (apply (the function
+                         (general-dfun-constructor
+                          generator metatypes applyp
+                          (generic-function-name generic-function)))
+                    arguments)
+             (fgen-calls-left fgen)
+             (lambda (old)
+               (let ((new (make-compiled)))
+                 (when new
+                   (replace-dfun generic-function old new)
+                   new)))))))))
 
-(defun add-dfun-constructor (generator args constructor)
-  (let ((generator-entry (assq generator *dfun-constructors*)))
-    (unless (assoc args (cdr generator-entry) :test #'equal)
-      (let ((entry (list args constructor)))
-        (if generator-entry
-            (push entry (cdr generator-entry))
-            (push (list generator entry) *dfun-constructors*))))))
-
-(defun get-dfun-constructor (generator &rest args)
-  (when (member generator '(emit-checking emit-caching
-                            emit-in-checking-cache-p emit-constant-value))
-    (setq args (cons (mapcar (lambda (mt)
-                               (if (eq mt t)
-                                   mt
-                                   'class))
-                             (car args))
-                     (cdr args))))
-  (let* ((generator-entry (assq generator *dfun-constructors*))
-         (args-entry (assoc args (cdr generator-entry) :test #'equal)))
-    (or (cadr args-entry)
-        (let ((new (apply (symbol-function generator) args)))
-          (add-dfun-constructor generator (copy-list args) new)
-          new))))
+;;; Install NEW as the dfun of GENERIC-FUNCTION, unless that is no longer OLD.
+(defun replace-dfun (generic-function old new)
+  (sb-thread::with-recursive-system-lock ((gf-lock generic-function))
+    (let ((state (safe-gf-dfun-state generic-function)))
+      (when (eq old (if (consp state) (car state) state))
+        (update-dfun generic-function new
+                     (gf-dfun-cache generic-function)
+                     (gf-dfun-info generic-function))))))
 
 ;;; Put constructors for SHAPES, a list of (<generator> . <args>), in the
 ;;; fasl.
 (defmacro precompile-dfun-constructors (shapes)
-  (let ((*precompiling-lap* t))
-    `(loop for (generator . args) in ',shapes
-           for constructor
-             in (functions-in-one-component
-                 ,@(loop for (generator . args) in shapes
-                         collect (apply generator args)))
-           do (add-dfun-constructor generator args constructor))))
+  `(loop for shape in ',shapes
+         for constructor
+           in (functions-in-one-component
+               ,@(loop for (generator . args) in shapes
+                       collect `#',(apply generator args)))
+         do (ensure-fgen shape constructor)))
 
 ;;; Standardized class slot access: when trying to break vicious
 ;;; metacircles, we need a way to get at the values of slots of some
@@ -397,21 +408,18 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
     (if (every (lambda (mt) (eq mt t)) metatypes)
         (let ((dfun-info (default-method-only-dfun-info)))
           (values
-           (let* ((constructor (get-dfun-constructor 'emit-default-only metatypes applyp))
-                  (fun (funcall constructor (fast-emf function generic-function)))
-                  (name (generic-function-name generic-function)))
-             (set-fun-name fun `(default-only ,name))
-             fun)
+           (make-dfun generic-function 'emit-default-only metatypes applyp
+                      (fast-emf function generic-function))
            nil
            dfun-info))
         (let* ((cache (or cache (make-cache :key-count nkeys :value nil :size 2)))
                (dfun-info (checking-dfun-info function cache)))
           (values
-           (funcall (get-dfun-constructor 'emit-checking metatypes applyp)
-                    cache
-                    (fast-emf function generic-function)
-                    (lambda (&rest args)
-                      (checking-miss generic-function args dfun-info)))
+           (make-dfun generic-function 'emit-checking metatypes applyp
+                      cache
+                      (fast-emf function generic-function)
+                      (lambda (&rest args)
+                        (checking-miss generic-function args dfun-info)))
            cache
            dfun-info)))))
 
@@ -460,10 +468,10 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
     (let* ((cache (or cache (make-cache :key-count nkeys :value t :size 2)))
            (dfun-info (caching-dfun-info cache)))
       (values
-       (funcall (get-dfun-constructor 'emit-caching metatypes applyp)
-                cache
-                (lambda (&rest args)
-                  (caching-miss generic-function args dfun-info)))
+       (make-dfun generic-function 'emit-caching metatypes applyp
+                  cache
+                  (lambda (&rest args)
+                    (caching-miss generic-function args dfun-info)))
        cache
        dfun-info))))
 
@@ -471,16 +479,6 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
   (let ((cache (make-final-ordinary-dfun-cache
                 generic-function t classes-list new-class)))
     (make-caching-dfun generic-function cache)))
-
-(defun insure-caching-dfun (gf)
-  (multiple-value-bind (nreq applyp metatypes nkeys)
-      (get-generic-fun-info gf)
-    (declare (ignore nreq nkeys))
-    (when (and metatypes
-               (not (null (car metatypes)))
-               (dolist (mt metatypes nil)
-                 (unless (eq mt t) (return t))))
-      (get-dfun-constructor 'emit-caching metatypes applyp))))
 
 (defun use-constant-value-dfun-p (gf &optional boolean-values-p)
   (multiple-value-bind (nreq applyp metatypes nkeys)
@@ -532,10 +530,10 @@ Except see also BREAK-VICIOUS-METACIRCLE.  -- CSR, 2003-05-28
            (dfun-info (constant-value-dfun-info cache)))
       (declare (type cache cache))
       (values
-       (funcall (get-dfun-constructor 'emit-constant-value metatypes)
-                cache
-                (lambda (&rest args)
-                  (constant-value-miss generic-function args dfun-info)))
+       (make-dfun generic-function 'emit-constant-value metatypes nil
+                  cache
+                  (lambda (&rest args)
+                    (constant-value-miss generic-function args dfun-info)))
        cache
        dfun-info))))
 

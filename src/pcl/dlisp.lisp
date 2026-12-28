@@ -147,22 +147,12 @@
 (defun emit-caching (metatypes applyp)
   (emit-checking-or-caching t nil metatypes applyp))
 
-(defun emit-in-checking-cache-p (metatypes)
-  (emit-checking-or-caching nil t metatypes nil))
-
-(defun emit-constant-value (metatypes)
-  (emit-checking-or-caching t t metatypes nil))
+(defun emit-constant-value (metatypes applyp)
+  (emit-checking-or-caching t t metatypes applyp))
 
 ;;; --------------------------------
 
-;;; FIXME: What do these variables mean?
-(defvar *precompiling-lap* nil)
-
 (defun emit-default-only (metatypes applyp)
-  (unless (or (optimize-cache-functions-p *codegen-parms*)
-              *precompiling-lap*)
-    (return-from emit-default-only
-      (emit-default-only-function metatypes applyp)))
   (generating-lisp '(emf)
                    (make-dfun-lambda-list (length metatypes) applyp)
                    (make-emf-call (length metatypes) applyp 'emf 'dfun)))
@@ -170,19 +160,16 @@
 ;;; --------------------------------
 
 (defun generating-lisp (closure-variables args form)
-  (let ((lambda `(lambda ,closure-variables
-                   ,@(when (member 'miss-fn closure-variables)
-                       `((declare (type function miss-fn))))
-                   (declare (optimize (sb-c:store-source-form 0)
-                                      (sb-c::store-xref-data 0)))
-                   (declare (optimize (sb-c::store-closure-debug-pointer 3)))
-                   #'(lambda ,args
-                       (let () ; What is this LET doing?
-                         (declare #.*optimize-speed*)
-                         ,form)))))
-    (if *precompiling-lap*
-        `#',lambda
-        (pcl-compile lambda :safe))))
+  `(lambda ,closure-variables
+     ,@(when (member 'miss-fn closure-variables)
+         `((declare (type function miss-fn))))
+     (declare (optimize (sb-c:store-source-form 0)
+                        (sb-c::store-xref-data 0)))
+     (declare (optimize (sb-c::store-closure-debug-pointer 3)))
+     #'(lambda ,args
+         (let () ; What is this LET doing?
+           (declare #.*optimize-speed*)
+           ,form))))
 
 ;;; note on implementation for CMU 17 and later (including SBCL):
 ;;; Since STD-INSTANCE-P is weakened, that branch may run on non-PCL
@@ -262,8 +249,7 @@
       (:writer `(setf ,read-form ,(car arglist))))))
 
 (defmacro emit-reader/writer-macro (reader/writer 1-or-2-class class-slot-p)
-  (let ((*precompiling-lap* t))
-    (emit-reader/writer reader/writer 1-or-2-class class-slot-p)))
+  `#',(emit-reader/writer reader/writer 1-or-2-class class-slot-p))
 
 ;; If CACHED-INDEX-P is false, then the slot location is a constant and
 ;; the cache holds layouts eligible to use that index.
@@ -292,9 +278,8 @@
 
 (defmacro emit-one-or-n-index-reader/writer-macro
     (reader/writer cached-index-p class-slot-p)
-  (let ((*precompiling-lap* t))
-    (emit-one-or-n-index-reader/writer reader/writer cached-index-p
-                                       class-slot-p)))
+  `#',(emit-one-or-n-index-reader/writer reader/writer cached-index-p
+                                         class-slot-p))
 
 (defun emit-miss (miss-fn args applyp)
   (if applyp
@@ -310,11 +295,6 @@
 ;;  METATYPES must be acceptable to EMIT-FETCH-WRAPPER.
 ;;  APPLYP says whether there is a &MORE context.
 (defun emit-checking-or-caching (cached-emf-p return-value-p metatypes applyp)
-  (unless (or (optimize-cache-functions-p *codegen-parms*)
-              *precompiling-lap*)
-    (return-from emit-checking-or-caching
-      (emit-checking-or-caching-function
-       cached-emf-p return-value-p metatypes applyp)))
   (let* ((nargs (length metatypes))
          (args (make-dfun-required-args nargs)))
     (generating-lisp
@@ -327,13 +307,6 @@
                         (make-emf-call nargs applyp 'emf 'dfun))
                     (emit-miss 'miss-fn args applyp)
                     (when cached-emf-p 'emf))))))
-
-(defmacro emit-checking-or-caching-macro (cached-emf-p
-                                          return-value-p
-                                          metatypes
-                                          applyp)
-  (let ((*precompiling-lap* t))
-    (emit-checking-or-caching cached-emf-p return-value-p metatypes applyp)))
 
 (defun emit-dlap (cache-var args metatypes hit-form miss-form value-var
                   &optional slot-vars)

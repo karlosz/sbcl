@@ -794,28 +794,26 @@
 ;;; and most constructors are called less than a hundred times.
 (defconstant +constructor-calls-before-compiling+ 1000)
 
-;;; Compile CTOR unless that means waiting for another thread, and return after
-;;; how many more calls to try it again.
+;;; Compile CTOR and return its new function, but return NIL if that means waiting
+;;; for another thread.
 (defun compile-constructor (ctor)
   (sb-thread:with-recursive-lock (sb-kernel::**world-lock** :wait-p nil)
-    (install-optimized-function ctor t))
-  +constructor-calls-before-compiling+)
+    (install-optimized-function ctor t)
+    (%funcallable-instance-fun ctor)))
 
 ;;; Return a function made without the compiler from FORM, which returns CTOR's
 ;;; function when NAMES are bound to LOCATIONS. It takes thousands of instructions
-;;; per call, so CTOR is compiled early.
+;;; per call, so CTOR is compiled after fewer calls than with CONSTRUCTOR-CLOSURE.
 (defun interpreted-constructor (ctor form names locations)
   (declare (optimize (sb-c::store-closure-debug-pointer 3)))
   (sb-vm:without-arena "interpreted-constructor"
-    (let ((function (form-value form names locations))
-          (count 20))
-      (declare (function function) (fixnum count))
-      (set-fun-name (lambda (&rest arguments)
-                      (when (zerop (decf count))
-                        (setq count 20)
-                        (compile-constructor ctor))
-                      (apply function arguments))
-                    `(make-instance ,(ctor-class-or-name ctor))))))
+    (function-until-hot
+     (set-fun-name (form-value form names locations)
+                   `(make-instance ,(ctor-class-or-name ctor)))
+     (list *calls-before-compiling*)
+     (lambda (old)
+       (declare (ignore old))
+       (compile-constructor ctor)))))
 
 ;;; Return a closure that does what the function from OPTIMIZING-GENERATOR would
 ;;; do, and installs that function when it has been called often. Return NIL if
@@ -877,7 +875,8 @@
          (lambda (&rest arguments)
            (declare #.*optimize-speed*)
            (when (zerop (decf count))
-             (setq count (compile-constructor ctor)))
+             (setq count +constructor-calls-before-compiling+)
+             (compile-constructor ctor))
            (let ((slots (make-array length))
                  (instance (%new-instance wrapper (1+ sb-vm:instance-data-start))))
              (%instance-set instance sb-vm:instance-data-start slots)

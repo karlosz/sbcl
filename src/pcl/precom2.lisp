@@ -84,6 +84,10 @@
 (precompile-function-generators)
 (precompile-ctors)
 
+;;; That many calls of a closure take a few percent of the time that compiling it
+;;; takes.
+(setq *calls-before-compiling* 100)
+
 (push '("SB-PCL" *built-in-classes*) *!removable-symbols*)
 
 (defun !system-class-p (x) (typep x 'sb-pcl::system-class))
