@@ -3319,3 +3319,23 @@
                                 (append classes)
                                 ((progn and) (last classes))
                                 (or (list (first classes))))))))))))
+
+;;; MAKE-INSTANCE of a structure class called EVAL for every default.
+(defvar *structure-count* 0)
+(defstruct structure-with-defaults
+  (a (let ((n (incf *structure-count*))) (list n)))
+  (b (loop for i below 2 collect i)))
+(with-test (:name (make-instance structure-class :defaults))
+  (make-instance 'structure-with-defaults)
+  (let ((compiled 0))
+    (sb-int:encapsulate 'sb-c::%compile-in-lexenv 'count
+                        (lambda (compile &rest args)
+                          (incf compiled)
+                          (apply compile args)))
+    (unwind-protect
+         (loop for i from 2 below 5
+               do (assert (equalp (make-instance 'structure-with-defaults)
+                                  (make-structure-with-defaults
+                                   :a (list i) :b (list 0 1)))))
+      (sb-int:unencapsulate 'sb-c::%compile-in-lexenv 'count))
+    (assert (= compiled 0))))

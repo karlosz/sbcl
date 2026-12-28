@@ -93,8 +93,15 @@
   (declare (explicit-check))
   (wrapper-class (layout-of x)))
 
-(defun eval-form (form)
-  (lambda () (eval form)))
+(defun default-function (form)
+  (let ((function nil))
+    (lambda ()
+      (funcall (the function
+                    (or function
+                        (setq function
+                              (sb-vm:without-arena "default-function"
+                                (form-function form '())))))
+               '()))))
 
 (defun ensure-non-standard-class (name classoid &optional existing-class extra-data)
   (labels
@@ -115,7 +122,7 @@
              :initform ,(dsd-default slotd)
              ;; This is nuts! any DEFAULT might need its lexical environment,
              ;; yet we EVAL in the null environment.
-             :initfunction ,(eval-form (dsd-default slotd)))))
+             :initfunction ,(default-function (dsd-default slotd)))))
        (accessor-closures (dsd dd)
          (multiple-value-bind (reader-fn writer-fn) (dsd-primitives dsd dd)
            ;; This is for a structure class that exists only in its compile-time representation.
