@@ -222,10 +222,10 @@
   (let ((gensym (make-symbol (string name))))
     (eval `(sb-xc:defmacro ,gensym ,llist ,@body))
     (macro-function gensym))
+  ;; The expander is only used for walking, so it is not worth compiling.
   #-sb-xc-host
-  (eval-in-lexenv
-   `#',(sb-int:make-macro-lambda nil llist body 'macrolet name)
-   (sb-c::make-restricted-lexenv env)))
+  (sb-pcl::make-macro-expander name llist body
+                               (sb-c::make-restricted-lexenv env)))
 
 ;;;; the actual walker
 

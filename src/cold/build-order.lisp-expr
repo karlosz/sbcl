@@ -672,7 +672,8 @@
  ;; (arbitrary) linearization of the declared build
  ;; order dependencies from the old PCL defsys.lisp
  ;; dependency database.
- ("src/pcl/fngen"
+ ("src/pcl/form-function"
+  "src/pcl/fngen"
   "src/pcl/cache"
   "src/pcl/dlisp"
   "src/pcl/dlisp2"
