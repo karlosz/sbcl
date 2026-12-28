@@ -593,21 +593,25 @@
       (multiple-value-bind (form optimizedp locations names)
           (ecase (ctor-type ctor)
             (ctor (constructor-function-form ctor compilep))
-            (allocator (allocator-function-form ctor)))
+            (allocator (allocator-function-form ctor compilep)))
         (setf (%funcallable-instance-fun ctor)
-              (if (functionp form)
-                  form
-                  (let ((*compiling-optimized-constructor* t)
-                        (safety (if (ctor-safe-p ctor) :safe :unsafe)))
-                    (if names
-                        (apply (pcl-compile `(lambda ,names ,form) safety)
-                               locations)
-                        (pcl-compile form safety))))
+              (cond ((functionp form)
+                     form)
+                    (compilep
+                     (let ((*compiling-optimized-constructor* t)
+                           (safety (if (ctor-safe-p ctor) :safe :unsafe)))
+                       (if names
+                           (apply (pcl-compile `(lambda ,names ,form) safety)
+                                  locations)
+                           (pcl-compile form safety))))
+                    (t
+                     (interpreted-constructor ctor form names locations)))
               (ctor-state ctor) (if optimizedp 'optimized 'fallback))))))
 
-(defun allocator-function-form (ctor)
+(defun allocator-function-form (ctor compilep)
   (let ((class (ctor-class ctor)))
-    (if (and (not (structure-class-p class))
+    (if (and compilep
+             (not (structure-class-p class))
              (not (condition-class-p class))
              (singleton-p (compute-applicable-methods #'allocate-instance
                                                       (list class)))
@@ -796,6 +800,22 @@
   (sb-thread:with-recursive-lock (sb-kernel::**world-lock** :wait-p nil)
     (install-optimized-function ctor t))
   +constructor-calls-before-compiling+)
+
+;;; Return a function made without the compiler from FORM, which returns CTOR's
+;;; function when NAMES are bound to LOCATIONS. It takes thousands of instructions
+;;; per call, so CTOR is compiled early.
+(defun interpreted-constructor (ctor form names locations)
+  (declare (optimize (sb-c::store-closure-debug-pointer 3)))
+  (sb-vm:without-arena "interpreted-constructor"
+    (let ((function (form-value form names locations))
+          (count 20))
+      (declare (function function) (fixnum count))
+      (set-fun-name (lambda (&rest arguments)
+                      (when (zerop (decf count))
+                        (setq count 20)
+                        (compile-constructor ctor))
+                      (apply function arguments))
+                    `(make-instance ,(ctor-class-or-name ctor))))))
 
 ;;; Return a closure that does what the function from OPTIMIZING-GENERATOR would
 ;;; do, and installs that function when it has been called often. Return NIL if
@@ -1035,6 +1055,17 @@
         finally
           (return (values around before (first primary) (reverse after)))))
 
+;;; These access SLOTS without the checks of SVREF, which the compiler would take
+;;; long to remove. FORM-FUNCTION needs the functions.
+(defun ctor-slot (slots index)
+  (svref slots index))
+(define-compiler-macro ctor-slot (slots index)
+  `(sb-kernel:data-vector-ref ,slots ,index))
+(defun set-ctor-slot (slots index value)
+  (setf (svref slots index) value))
+(define-compiler-macro set-ctor-slot (slots index value)
+  `(sb-kernel:data-vector-set ,slots ,index ,value))
+
 ;;; Return FORM, which checks that its value can be stored in SLOTD if SAFE-P.
 (defun type-checked-form (form type slotd safe-p)
   (if (and safe-p (neq type t))
@@ -1161,9 +1192,7 @@
                                    `(setf (slot-value-using-class
                                            ,class .instance. ,slotd)
                                           ,value-form)
-                                   ;; The compiler would take long to remove
-                                   ;; the checks of SVREF.
-                                   `(sb-kernel:data-vector-set
+                                   `(set-ctor-slot
                                      .slots. ,i
                                      ,(type-checked-form value-form type slotd
                                                          safe-p))))
@@ -1171,13 +1200,11 @@
                                (if (member slotd sbuc-slots :test #'eq)
                                    `(not (slot-boundp-using-class
                                           ,class .instance. ,slotd))
-                                   `(unbound-marker-p
-                                     (sb-kernel:data-vector-ref .slots. ,i)))))
+                                   `(unbound-marker-p (ctor-slot .slots. ,i)))))
                         (ecase kind
                           ((nil)
                            (unless early-unbound-markers-p
-                             `(sb-kernel:data-vector-set .slots. ,i
-                                                         +slot-unbound+)))
+                             `(set-ctor-slot .slots. ,i +slot-unbound+)))
                           ((param var)
                            (setf-form value))
                           (initfn

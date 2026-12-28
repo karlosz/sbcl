@@ -179,6 +179,7 @@
   (let ((fun (checked-compile `(lambda () (make-instance 'some-class)))))
     (assert (aroundp (funcall fun)))
     ;; make sure we tested what we think we tested...
+    (loop repeat 200 do (funcall fun)) ; until it's compiled
     (let ((ctors (find-anonymous-callees fun :type 'sb-pcl::ctor)))
       (assert ctors)
       (assert (not (cdr ctors)))
@@ -208,6 +209,7 @@
     (assert (aroundp (funcall fun)))
     (assert (= 2 *some-counter*))
     ;; make sure we tested what we think we tested...
+    (loop repeat 200 do (funcall fun)) ; until it's compiled
     (let ((ctors (find-anonymous-callees fun :type 'sb-pcl::ctor)))
       (assert ctors)
       (assert (not (cdr ctors)))
@@ -484,21 +486,47 @@
     (test)
     (assert (eql (slot-value (make-instance 'obsolete-2 :b 1) 'c) 3))))
 
-;;; Common constructors are compiled only when they have been called often.
+;;; Constructors are compiled only when they have been called often.
 (defclass closure-1 () ((a :initarg :a) (b :initform nil) (c :initform (list 1)) (d)))
 (defclass closure-2 (closure-1) ())
 (defmethod initialize-instance :after ((x closure-2) &key a) (setf (slot-value x 'd) a))
+(defclass closure-3 (closure-1) ((e :initarg :e) (f :initform 1 :allocation :class))
+  (:default-initargs :e (list 1)))
+(defclass closure-4 (closure-1) ())
+(defmethod initialize-instance :before ((x closure-4) &key a) (setf (slot-value x 'd) a))
+(defclass closure-5 (closure-1) ())
+(defmethod shared-initialize :around ((x closure-5) names &rest initargs &key a)
+  (apply #'call-next-method x names initargs)
+  (setf (slot-value x 'd) a)
+  x)
+(defclass closure-6 (closure-1 sb-mop:funcallable-standard-object) ()
+  (:metaclass sb-mop:funcallable-standard-class))
 (with-test (:name (make-instance :compile-when-called-often))
   (labels ((find-in (x tree)
              (or (eq x tree)
                  (and (consp tree)
                       (or (find-in x (car tree)) (find-in x (cdr tree)))))))
     (dolist (test (list (lambda (a) (values (make-instance 'closure-1 :a a) nil))
-                        (lambda (a) (values (make-instance 'closure-2 :a a) t))))
+                        (lambda (a) (values (make-instance 'closure-2 :a a) t))
+                        (lambda (a)
+                          (let ((x (make-instance 'closure-3 :a a)))
+                            (assert (equal (slot-value x 'e) '(1)))
+                            x))
+                        (lambda (a) (values (make-instance 'closure-4 :a a) t))
+                        (lambda (a) (values (make-instance 'closure-5 :a a) t))
+                        (lambda (a) (make-instance 'closure-6 :a a))
+                        (lambda (a)
+                          (let ((x (allocate-instance (find-class 'closure-1))))
+                            (setf (slot-value x 'a) a
+                                  (slot-value x 'b) nil
+                                  (slot-value x 'c) '(1))
+                            x))))
       (let ((compiled 0) (calls 0))
         (sb-int:encapsulate 'sb-pcl::pcl-compile 'count
                             (lambda (compile form &rest args)
-                              (when (find-in 'make-instance form)
+                              (when (or (find-in 'make-instance form)
+                                        (find-in 'sb-pcl::fast-make-instance form)
+                                        (find-in 'sb-kernel:%new-instance form))
                                 (incf compiled))
                               (apply compile form args)))
         (unwind-protect
@@ -511,18 +539,18 @@
                                  (if d
                                      (assert (eql (slot-value x 'd) calls))
                                      (assert (not (slot-boundp x 'd))))))))
-               (test 100)
+               (test 15)
                (assert (= compiled 0))
                (test 10000)
                (assert (= compiled 1)))
           (sb-int:unencapsulate 'sb-pcl::pcl-compile 'count))))))
 
 ;;; A constructor that has been called before doesn't wait for other threads.
-(defclass closure-3 () ((a :initarg :a)))
+(defclass closure-7 () ((a :initarg :a)))
 (with-test (:name (make-instance :compile-without-waiting) :skipped-on (not :sb-thread))
   (flet ((test (n)
            (loop for i below n
-                 do (assert (eql (slot-value (make-instance 'closure-3 :a i) 'a) i)))))
+                 do (assert (eql (slot-value (make-instance 'closure-7 :a i) 'a) i)))))
     (test 1)
     (let* ((locked (sb-thread:make-semaphore))
            (done (sb-thread:make-semaphore))

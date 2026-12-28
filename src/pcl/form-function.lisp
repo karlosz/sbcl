@@ -465,9 +465,11 @@
                                           collect (run node))))))))))))
     (convert form variables)))
 
+;;; Return the value of FORM when VARIABLES are bound to VALUES.
+(defun form-value (form &optional variables values lexenv)
+  (funcall (the function (form-function form variables :lexenv lexenv))
+           values))
+
 (defun make-macro-expander (name lambda-list body lexenv)
-  (funcall (the function
-                (form-function (sb-int:make-macro-lambda nil lambda-list body
-                                                         'macrolet name)
-                               '() :lexenv lexenv))
-           '()))
+  (form-value (sb-int:make-macro-lambda nil lambda-list body 'macrolet name)
+              '() '() lexenv))
