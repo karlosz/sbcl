@@ -188,6 +188,17 @@
     (assert (equal (second (test 'wrong-count-default 1))
                    '((sb-pcl::default-only wrong-count-default) 1)))))
 
+;;; With the compiler gone, nothing is compiled however often it is called.
+(defgeneric never (p) (:method-combination collecting))
+(defmethod never ((p a)) :a)
+(defmethod never first ((p a)) :first)
+(defmethod never first ((p b)) :first-b)
+(with-test (:name :no-compiler)
+  (let ((sb-pcl::*compiler-present-p* nil))
+    (assert (= 0 (compiles
+                   (check-calls (* 3 +calls+)
+                     (never *b*) '(:first-b :first (1 :a) (2 :a))))))))
+
 ;;; A dfun that was replaced while its code was compiled doesn't come back.
 (defmethod changing ((p a) q r s u v w x y (z a)) :a)
 (with-test (:name :method-added-while-compiling)

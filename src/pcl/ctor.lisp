@@ -797,9 +797,10 @@
 ;;; Compile CTOR and return its new function, but return NIL if that means waiting
 ;;; for another thread.
 (defun compile-constructor (ctor)
-  (sb-thread:with-recursive-lock (sb-kernel::**world-lock** :wait-p nil)
-    (install-optimized-function ctor t)
-    (%funcallable-instance-fun ctor)))
+  (when *compiler-present-p*
+    (sb-thread:with-recursive-lock (sb-kernel::**world-lock** :wait-p nil)
+      (install-optimized-function ctor t)
+      (%funcallable-instance-fun ctor))))
 
 ;;; Return a function made without the compiler from FORM, which returns CTOR's
 ;;; function when NAMES are bound to LOCATIONS. It takes thousands of instructions

@@ -31,6 +31,11 @@
 (declaim (type (member nil early braid complete) **boot-state**))
 (define-load-time-global **boot-state** nil)
 
+;;; If this is false, PCL doesn't call the compiler while a program runs, so
+;;; that the compiler can be removed from the image. What is not precompiled
+;;; is then made from closures, which are slower.
+(defvar *compiler-present-p* t)
+
 ;;; method function stuff.
 ;;;
 ;;; PCL historically included a so-called method-fast-function, which

@@ -24,6 +24,10 @@
 (in-package "SB-PCL")
 
 (defun pcl-compile (expr safety)
+  (unless *compiler-present-p*
+    (return-from pcl-compile
+      (sb-vm:without-arena "pcl-compile"
+        (form-value expr))))
   (labels ((strictly-heap-p (x)
              (or (atom x)
                  (and (heap-allocated-p x) (strictly-heap-p (cdr x)))))
@@ -136,11 +140,12 @@
 (defun compile-fgen (fgen make-lambda)
   (declare (function make-lambda))
   (or (fgen-generator fgen)
-      (sb-thread:with-recursive-lock (sb-kernel::**world-lock** :wait-p nil)
-        (or (fgen-generator fgen)
-            (let ((lambda (funcall make-lambda)))
-              (setf (fgen-generator-lambda fgen) lambda
-                    (fgen-generator fgen) (pcl-compile lambda :safe)))))))
+      (when *compiler-present-p*
+        (sb-thread:with-recursive-lock (sb-kernel::**world-lock** :wait-p nil)
+          (or (fgen-generator fgen)
+              (let ((lambda (funcall make-lambda)))
+                (setf (fgen-generator-lambda fgen) lambda
+                      (fgen-generator fgen) (pcl-compile lambda :safe))))))))
 
 ;;; Return a function that calls FUNCTION. When the functions with the same
 ;;; CALLS-LEFT, a list of a number, have been called often, it calls REPLACE with
@@ -149,26 +154,28 @@
   (declare (optimize (sb-c::store-closure-debug-pointer 3))
            (function function) (cons calls-left)
            (type (or null function) replace))
-  (labels ((self (&rest args)
-             (declare #.*optimize-speed*)
-             (let ((replacer replace)) ; another thread can set it to NIL
-               (when replacer
-                 (if (plusp (the fixnum (car calls-left)))
-                     (decf (the fixnum (car calls-left)))
-                     (let ((new (progn
-                                  ;; The compiler may call functions of the
-                                  ;; same shape.
-                                  (setf (car calls-left)
-                                        *calls-before-compiling*)
-                                  (sb-vm:without-arena "function-until-hot"
-                                    (funcall replacer #'self)))))
-                       (when new
-                         (sb-thread:barrier (:write))
-                         (setf (car calls-left) 0
-                               function new
-                               replace nil))))))
-             (apply function args)))
-    #'self))
+  (if *compiler-present-p*
+      (labels ((self (&rest args)
+                 (declare #.*optimize-speed*)
+                 (let ((replacer replace)) ; another thread can set it to NIL
+                   (when replacer
+                     (if (plusp (the fixnum (car calls-left)))
+                         (decf (the fixnum (car calls-left)))
+                         (let ((new (progn
+                                      ;; The compiler may call functions of the
+                                      ;; same shape.
+                                      (setf (car calls-left)
+                                            *calls-before-compiling*)
+                                      (sb-vm:without-arena "function-until-hot"
+                                        (funcall replacer #'self)))))
+                           (when new
+                             (sb-thread:barrier (:write))
+                             (setf (car calls-left) 0
+                                   function new
+                                   replace nil))))))
+                 (apply function args)))
+        #'self)
+      function))
 
 ;;; Return a function that makes functions for LAMBDA, a lambda expression. It
 ;;; takes a function that converts a constant, and one that replaces a closure with

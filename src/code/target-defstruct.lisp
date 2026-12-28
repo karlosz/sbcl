@@ -673,9 +673,10 @@
                    ;; since the above bucketing already asserted that hashing worked.
                    (compile nil lexpr)))
              (setf (layout-slot-mapper layout) compiled-function))))
-    #+sb-thread (progn (atomic-push #'compile-it sb-c::*background-tasks*)
-                       (sb-impl::finalizer-thread-notify 0))
-    #-sb-thread (compile-it)))
+    (when sb-pcl::*compiler-present-p*
+      #+sb-thread (progn (atomic-push #'compile-it sb-c::*background-tasks*)
+                         (sb-impl::finalizer-thread-notify 0))
+      #-sb-thread (compile-it))))
 
 (!defstruct-with-alternate-metaclass slot-mapper
   :slot-names ()
