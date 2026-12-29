@@ -1,0 +1,54 @@
+SB-DELIVER: executables without the parts of SBCL that a program can't reach
+
+    (require :sb-deliver)
+    (sb-deliver:deliver :my-app)
+
+The documentation string of DELIVER describes the arguments, and
+doc/internals-notes/deliver.org the design. This is about how it works.
+
+DELIVER (deliver.lisp) starts new Lisps: one loads the program and saves a core
+with everything, another starts from that core, leaves out what isn't needed and
+saves the executable. The garbage collector alone would find next to nothing to
+remove, since packages, the information database, the class hierarchy and debug
+information refer to everything.
+
+Marking (mark.lisp). A marker in Lisp goes over the heap like the collector,
+but some references count only under conditions:
+ - Packages don't keep their symbols.
+ - A symbol in a debug name, a lambda list or a slot name is needed as an
+   object, but not its value, function or type.
+ - Classes keep their superclasses, not their subclasses.
+ - A method is needed if its generic function is and if arguments that it
+   applies to can exist: all its specializers are needed.
+ - What PCL knows about a slot of one of SBCL's structures and conditions is
+   needed if the program refers to the name of the slot (for SLOT-VALUE) or of the
+   class (for MAKE-INSTANCE), or iterates over the slots of classes.
+ - A line in the cache of a generic function is needed if there can be arguments
+   with its layouts.
+ - Tables for finding things, such as that of the FDEFNs, are weak.
+
+Parts (parts.lisp). ERROR really refers to the debugger, which refers to the
+evaluator and the compiler, so by references alone every program needs them.
+Instead, the program is marked with these parts cut off. A part is put back if
+code of the program, not of SBCL or ASDF, calls one of the functions that need
+it. Otherwise these functions are replaced, mostly by one that signals an error
+with their name. A replacement must return as many values as the original,
+because compiled calls rely on the derived type. PCL finalizes a class when it is
+first used, for which it needs the functions that define classes, so all classes
+are finalized before saving.
+
+Pruning (prune.lisp). References to unmarked objects are removed after
+SB-IMPL::DEINIT. The collection that is part of saving does the rest.
+
+The C runtime. The program gets a copy without debugging information for C if there
+is a strip program.
+
+CLOS works without the compiler: SB-PCL::*COMPILER-PRESENT-P* is false in a
+program that is built without it.
+
+After (MARK-PROGRAM objects parts-to-leave-out), (WHY object) prints how an
+object is reached. That is the way to find out why something is still there.
+
+This works on arm64 without immobile space. On x86-64 prune.lisp doesn't compile
+(CAS-SYMBOL-FDEFN), and where calls are linked statically, as with immobile code,
+replacing a function takes more.

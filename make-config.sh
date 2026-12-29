@@ -584,6 +584,10 @@ esac
 case "$sbcl_os" in
     linux) ;; *) SBCL_CONTRIB_BLOCKLIST="$SBCL_CONTRIB_BLOCKLIST sb-perf" ;;
 esac
+# The others need changes to how sb-deliver replaces a function.
+case "$sbcl_arch" in
+    arm64) ;; *) SBCL_CONTRIB_BLOCKLIST="$SBCL_CONTRIB_BLOCKLIST sb-deliver" ;;
+esac
 
 echo //setting up OS-dependent information
 

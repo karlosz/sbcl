@@ -1,7 +1,7 @@
 vpath %.fasl ../obj/sbcl-home/contrib/
 
 contribs = asdf sb-aclrepl sb-bsd-sockets sb-cltl2 sb-concurrency sb-cover \
-     sb-capstone sb-executable sb-gmp sb-grovel sb-introspect sb-manual \
+     sb-capstone sb-deliver sb-executable sb-gmp sb-grovel sb-introspect sb-manual \
      sb-md5 sb-mpfr sb-posix sb-perf sb-queue sb-rotate-byte sb-rt sb-simd \
      sb-simple-streams sb-sprof
 
@@ -29,6 +29,7 @@ sb-mpfr.fasl: sb-gmp.fasl
 sb-queue.fasl: sb-concurrency.fasl
 sb-simple-streams.fasl: sb-posix.fasl sb-bsd-sockets.fasl
 sb-grovel.fasl: asdf.fasl # for building the module, not for our build
+sb-deliver.fasl: asdf.fasl
 sb-manual.fasl: sb-cltl2.fasl sb-introspect.fasl
 
 # Notes:

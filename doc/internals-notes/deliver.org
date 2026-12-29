@@ -1,0 +1,279 @@
+#+TITLE: Delivering programs
+#+LANGUAGE: en
+#+OPTIONS: toc:nil num:nil author:nil date:nil timestamp:nil creator:nil html-postamble:nil
+#+OPTIONS: html-style:nil html-scripts:nil tex:nil ^:nil -:nil e:nil ':nil
+
+*Status: a prototype* in =contrib/sb-deliver=, for arm64. The numbers were
+measured on arm64 Linux.
+
+* Summary
+
+=deliver= turns an ASDF system into one executable file without the parts of
+SBCL that the program can't reach:
+
+#+begin_src lisp
+(require :sb-deliver)
+(sb-deliver:deliver :my-app)
+#+end_src
+
+A small program takes 16 MB instead of 39 MB, and does the same as before. With
+three kinds of convenience left out it takes 9 MB. A delivery takes about 3
+seconds once the program is compiled.
+
+The idea is that =deliver= finds out by itself what the program needs, says why
+it kept something big, and lets the author overrule it.
+
+* Interface
+
+#+begin_example
+deliver system &key file toplevel keep drop compression test
+#+end_example
+
+- =system= :: the name of an ASDF system, or a list of compiled files.
+- =file= :: the executable. Default: the system's =:build-pathname=.
+- =toplevel= :: the function to start with. Default: the system's
+  =:entry-point=.
+- =keep=, =drop= :: lists of parts, see below. =keep= also takes symbols and
+  packages.
+- =compression= :: as for =save-lisp-and-die=: =t= or a level from -7 to 22. Off by
+  default, see "Compression" for what it costs.
+- =test= :: a list of argument lists. For each, the program is run before and
+  after shaking, and output and exit code must be the same. If not, =deliver=
+  signals an error that shows the first different line. The executable stays, so
+  that one can look at it.
+
+ASDF already has =:entry-point= and =:build-pathname= for its own way to make
+programs, so many systems need no other description:
+
+#+begin_src lisp
+(defsystem "my-app"
+  :depends-on ("cl-ppcre")
+  :build-pathname "my-app"
+  :entry-point "my-app:main"
+  :components ((:file "my-app")))
+
+(deliver :my-app
+         :drop '(:external-formats :character-names)
+         :test '(("--version") ("input.txt")))
+#+end_src
+
+** Parts
+
+There are seven. The first four are kept if the program's own code, libraries
+included, can reach a call of one of the functions listed. The others are kept
+unless the author drops them.
+
+| Part                | Kept if the program calls                                    | Size         |
+|---------------------+--------------------------------------------------------------+--------------|
+| =:compiler=         | =compile=, =compile-file=, =load=, =asdf:load-system=        | 10 MB        |
+| =:evaluator=        | =eval=, =load=                                               | 1 to 3 MB    |
+| =:names=            | =intern=, =find-symbol=, =read=, =do-symbols=, =eval=        | 0 to 9 MB    |
+| =:class-definition= | =defclass=, =defmethod= in a function, =add-method=, =eval=  | 0.4 MB       |
+| =:debug-info=       | always                                                       | 3 to 12 MB   |
+| =:external-formats= | always                                                       | 3 MB         |
+| =:character-names=  | always                                                       | 1.3 MB       |
+
+These are the main ones; =parts.lisp= has the whole list. An example of the
+others is an alien whose type isn't known to the compiler: SBCL evaluates code to
+read it and compiles code to call it.
+
+- =:evaluator= without =:compiler= uses SBCL's interpreter. It evaluates
+  expressions; a =defun= needs =:compiler=. It shares the code that processes
+  declarations with the compiler, so about 1 MB of that stays.
+- =:names= means the functions, variables and classes of the program that
+  nothing refers to directly. A function that is only found with =intern= would
+  otherwise be missing, and the program would fail only when it gets there. That
+  is why they are kept, although many programs could do without. If the program
+  evaluates code, all of =COMMON-LISP= is kept too. =fdefinition= and
+  =symbol-value= don't count, because a symbol that the program mentions is kept
+  with its function and value anyway.
+- =:class-definition= is making and changing classes, generic functions and
+  methods while the program runs. Those that were loaded work without it. It is
+  sometimes kept without need, as for cl-ppcre: code that ran while the program
+  was loaded can be in one object with a method that is still needed.
+- =:debug-info= is what backtraces are made of: the functions' names, argument
+  lists and variables, and where each piece of code comes from. Without it, an
+  unhandled error prints only its message. Some messages say less: that a value
+  isn't of type =INTEGER=, but not that =coerce= was called.
+- Without =:external-formats=, UTF-8, Latin-1 and ASCII remain.
+- Without =:character-names=, =char-name= returns =UE9= for é.
+
+Everything else always stays: CLOS, macros, the pretty printer, =format= and the
+reader.
+
+** What it prints
+
+For a small server that uses usocket, bordeaux-threads and flexi-streams:
+
+#+begin_example
+/home/me/server: 24.0 MB (42.7 MB before)
+Kept:
+  :EVALUATOR        BORDEAUX-THREADS::BINDING-DEFAULT-SPECIALS calls EVAL
+  :NAMES            goes with :EVALUATOR
+  :CLASS-DEFINITION goes with :EVALUATOR
+Can be dropped:
+  :DEBUG-INFO 4.7 MB, :EXTERNAL-FORMATS 2.7 MB, :CHARACTER-NAMES 1.3 MB
+#+end_example
+
+That function evaluates only the special bindings that a program passes for a new
+thread. An author who passes none can say
+=:drop '(:evaluator :names :class-definition)=.
+
+** The delivered program
+
+- It handles its own command line: the runtime doesn't take =--version= and the
+  like.
+- It never enters the debugger. An unhandled error prints the message and a
+  backtrace, and the exit code is 1.
+- Calling something that was dropped is an error that says what to do:
+  "EVAL was called, but this program was delivered without it. Use
+  :KEEP '(:EVALUATOR)."
+- CLOS doesn't need the compiler (=sb-pcl::*compiler-present-p*= is false).
+  Kinds of dispatch that aren't compiled yet run as closures, which are slower.
+  No warm-up run is needed.
+
+* Sizes
+
+In MB, for ten small programs and one that draws with McCLIM. "Before" is the
+whole program, here with ASDF (2 MB). "Smallest" leaves out everything that
+the program can do without. Every result printed the same as the original program.
+
+| Program uses                             | Before | Default | Smallest |
+|------------------------------------------+--------+---------+----------|
+| nothing (hello world)                    |   38.9 |    15.5 |      8.8 |
+| jsown                                    |   39.0 |    15.6 |      8.9 |
+| cl-ppcre                                 |   40.0 |    16.8 |     10.1 |
+| salza2, chipz                            |   39.9 |    16.3 |      9.5 |
+| usocket, bordeaux-threads, flexi-streams |   42.7 |    24.0 |     10.3 |
+| ironclad                                 |   45.4 |    22.8 |      9.6 |
+| UIOP                                     |   38.9 |    19.8 |      9.1 |
+| a function found with =intern=           |   38.9 |    15.5 |      8.8 |
+| =eval= for a configuration               |   38.9 |    19.4 |     11.8 |
+| =eval= and =compile=                     |   39.0 |    28.8 |     18.7 |
+| McCLIM                                   |   63.8 |    55.3 |     22.3 |
+
+McCLIM keeps the compiler because one of its editor commands loads Swank with
+ASDF. =:drop '(:compiler)= gives 45.1 MB.
+
+Starting takes 12 to 15 ms, as before.
+
+** Compression
+
+With =:compression 19=, in MB:
+
+| Program uses                             | Default | Smallest |
+|------------------------------------------+---------+----------|
+| nothing (hello world)                    |     4.4 |      2.3 |
+| cl-ppcre                                 |     4.5 |      2.4 |
+| usocket, bordeaux-threads, flexi-streams |     6.0 |      2.5 |
+| ironclad                                 |     5.6 |      2.3 |
+| =eval= and =compile=                     |     7.3 |      3.9 |
+| McCLIM                                   |    11.7 |      4.0 |
+
+=:compression t= is level 9, which gives 4.7 and 2.4 MB for hello world. Without
+the shaker, a compressed hello world takes 10.3 MB.
+
+It is off by default because everything has to be unpacked at the start: hello
+world takes 65 to 90 ms instead of 12, and 22 to 30 MB of memory instead of 10 to
+12. SBCL has to be built with =--with-sb-core-compression=, and the program then
+needs the zstd library where it runs, compressed or not.
+
+** What the smallest hello world consists of
+
+All of the 8.8 MB:
+
+| In MB                                        | Code | Data |
+|----------------------------------------------+------+------|
+| CLOS                                         |  0.9 |  1.3 |
+| types and classes                            |  0.4 |  0.9 |
+| symbols, names, packages                     |    - |  0.9 |
+| sequences, strings, Unicode                  |  0.5 |  0.3 |
+| printer, =format=                            |  0.3 |  0.1 |
+| streams, external formats                    |  0.3 |    - |
+| debugger, backtraces, tracing                |  0.3 |    - |
+| values of global variables                   |    - |  0.3 |
+| macros and their expansion                   |  0.3 |    - |
+| files, system calls, aliens                  |  0.2 |    - |
+| numbers                                      |  0.2 |    - |
+| functions of the compiler that others use    |  0.2 |    - |
+| reader, packages                             |  0.2 |    - |
+| hash tables, threads, memory                 |  0.2 |    - |
+| errors, conditions and the rest              |  0.3 |    - |
+| C runtime                                    |  0.4 |    - |
+| page table, unused ends of pages             |    - |  0.2 |
+
+CLOS is 272 generic functions, 638 methods and 581 classes. All of them can be
+reached: the printer, streams, conditions and =documentation= are made of generic
+functions.
+
+* How it works
+
+1. The current Lisp loads the system with ASDF and asks ASDF for the list of
+   compiled files. This is the only step that needs the author's init files and
+   libraries' sources. The session isn't saved and goes on.
+2. A new SBCL without init files loads these files and saves a plain core.
+3. Another new SBCL starts from that core, loads the shaker and marks what the
+   program can reach, first without the four parts that it may not need. If the
+   marked code of the program calls one of the functions in the table, that
+   part is added and the marking repeated. Calls inside SBCL and ASDF don't count,
+   nor do functions that are only there because of =:names=: with them, most
+   libraries seem to call =eval=. Then it saves the executable.
+   SBCL's build leaves 1.3 MB of debugging information for C in the runtime. The
+   program gets a copy without it, made by =strip -S=, which keeps the names of the
+   C functions. Without a =strip= program the information stays.
+4. Each =test= is run with the plain core and with the executable.
+
+Loading in a new process has two reasons. Saving a core ends the Lisp that does
+it and is refused while other threads run, as they do under SLIME. And what
+happens to be loaded in the author's session doesn't get into the program.
+
+Step 2 loads ASDF first, because usocket and ironclad refer to it while they are
+loaded. It gets into the result only if the program uses it.
+
+The calls are recognized after the compiler's transforms: =intern= can become
+=sb-impl::intern2=. A test checks that all functions on the lists exist.
+
+PCL finalizes a class when it is first used. Without =:class-definition= that is no
+longer possible, so all classes are finalized before saving.
+
+What PCL knows about a slot of one of SBCL's own structures and conditions is kept
+if the program refers to the name of the slot or of the class, or calls something
+that goes through the slots of classes, such as =class-slots= or =describe=.
+
+PCL's tables of slot names (=*pv-tables*=, =*slot-name-lists*=) start empty in the
+delivered program. Otherwise they would make every loaded library look reachable.
+
+* What was left out on purpose
+
+- More parts. Without macros (0.7 MB) a program only works if a trial run before
+  saving has called everything. The debugger (0.55 MB), the printing of structures
+  and Unicode properties (0.3 MB or less each) could go too. Compression shrinks
+  all of these to about a quarter, without leaving anything out.
+- A much smaller hello world. An executable that does nothing is no smaller than
+  one that prints a line, and still has more than 6 MB of Lisp objects without the
+  parts above. Every object leads to its class, and the class to CLOS, conditions, the
+  printer and types. Starting up and signaling errors need those as well. To get
+  much smaller, error messages, =print= and CLOS would all have to go.
+
+* Compared with others
+
+- LispWorks has levels 0 to 5 and about a hundred keywords that refine them. The
+  author has to find the level at which the program still works. Here the
+  default is meant to work, and there are seven words to know.
+- Allegro's =generate-application= builds in a new process from a list of files,
+  as here. The author chooses what to include.
+- ASDF's =program-op= saves everything that is loaded, in the current process.
+- A =:shake= argument for =save-lisp-and-die= would be smaller, but the author
+  would have to write the build script, and there would be no plain program to
+  compare with.
+
+* What it doesn't do
+
+- Programs that load definitions at run time, such as plugins, work only with
+  =:compiler= (29 MB). What the plugins call in the program has to be in =keep=,
+  unless =:names= is there.
+- x86-64: the shaker doesn't run there yet. With immobile code, calls are linked
+  statically, so replacing a function takes more than on arm64. This should be
+  solved before =deliver= is offered to anyone.
+- Not tried yet: macOS and Windows.
+- It doesn't make installers, icons or signed programs.

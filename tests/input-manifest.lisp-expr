@@ -100,6 +100,19 @@
   "../contrib/sb-concurrency/tests/test-mailbox.lisp"
   "../contrib/sb-concurrency/tests/test-gate.lisp")
  ("sb-cover.impure.lisp" "contrib/sb-cover.fasl")
+ ("sb-deliver.impure.lisp" "contrib/asdf.fasl" "contrib/sb-bsd-sockets.fasl"
+  "contrib/sb-deliver.fasl" "contrib/sb-posix.fasl" "contrib/uiop.fasl"
+  "src/runtime/sbcl"
+  "../contrib/sb-deliver/tests/clos.lisp"
+  "../contrib/sb-deliver/tests/compile.lisp"
+  "../contrib/sb-deliver/tests/define-structure.lisp"
+  "../contrib/sb-deliver/tests/define.lisp"
+  "../contrib/sb-deliver/tests/edge.lisp"
+  "../contrib/sb-deliver/tests/fail.lisp"
+  "../contrib/sb-deliver/tests/late.lisp"
+  "../contrib/sb-deliver/tests/parts.lisp"
+  "../contrib/sb-deliver/tests/quiet-slots.lisp"
+  "../contrib/sb-deliver/tests/slots.lisp")
  ("sb-gmp.impure.lisp" "contrib/sb-gmp.fasl" "../contrib/sb-gmp/tests.lisp")
  ("sb-introspect.impure.lisp" "contrib/sb-introspect.fasl"
   "../contrib/sb-introspect/xref-test-data.lisp" "../contrib/sb-introspect/xref-test.lisp"
