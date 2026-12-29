@@ -65,7 +65,7 @@ unless the author drops them.
 
 | Part                | Kept if the program calls                                    | Size         |
 |---------------------+--------------------------------------------------------------+--------------|
-| =:compiler=         | =compile=, =compile-file=, =load=, =asdf:load-system=        | 10 MB        |
+| =:compiler=         | =compile=, =compile-file=, =load=, =asdf:load-system=        | 11 MB        |
 | =:evaluator=        | =eval=, =load=                                               | 1 to 3 MB    |
 | =:names=            | =intern=, =find-symbol=, =read=, =do-symbols=, =eval=        | 0 to 9 MB    |
 | =:class-definition= | =defclass=, =defmethod= in a function, =add-method=, =eval=  | 0.4 MB       |
@@ -77,9 +77,9 @@ These are the main ones; =parts.lisp= has the whole list. An example of the
 others is an alien whose type isn't known to the compiler: SBCL evaluates code to
 read it and compiles code to call it.
 
-- =:evaluator= without =:compiler= uses SBCL's interpreter. It evaluates
-  expressions; a =defun= needs =:compiler=. It shares the code that processes
-  declarations with the compiler, so about 1 MB of that stays.
+- =:evaluator= without =:compiler= uses SBCL's interpreter. It can define variables,
+  functions, macros and classes, but not structures. It processes declarations with
+  functions of the compiler, so these stay.
 - =:names= means the functions, variables and classes of the program that
   nothing refers to directly. A function that is only found with =intern= would
   otherwise be missing, and the program would fail only when it gets there. That
@@ -106,13 +106,13 @@ reader.
 For a small server that uses usocket, bordeaux-threads and flexi-streams:
 
 #+begin_example
-/home/me/server: 24.0 MB (42.7 MB before)
+/home/me/server: 22.5 MB (42.7 MB before)
 Kept:
   :EVALUATOR        BORDEAUX-THREADS::BINDING-DEFAULT-SPECIALS calls EVAL
   :NAMES            goes with :EVALUATOR
   :CLASS-DEFINITION goes with :EVALUATOR
 Can be dropped:
-  :DEBUG-INFO 4.7 MB, :EXTERNAL-FORMATS 2.7 MB, :CHARACTER-NAMES 1.3 MB
+  :DEBUG-INFO 4.3 MB, :EXTERNAL-FORMATS 2.7 MB, :CHARACTER-NAMES 1.3 MB
 #+end_example
 
 That function evaluates only the special bindings that a program passes for a new
@@ -140,20 +140,20 @@ the program can do without. Every result printed the same as the original progra
 
 | Program uses                             | Before | Default | Smallest |
 |------------------------------------------+--------+---------+----------|
-| nothing (hello world)                    |   38.9 |    15.5 |      8.8 |
+| nothing (hello world)                    |   38.9 |    15.6 |      8.9 |
 | jsown                                    |   39.0 |    15.6 |      8.9 |
-| cl-ppcre                                 |   40.0 |    16.8 |     10.1 |
+| cl-ppcre                                 |   40.0 |    16.8 |     10.0 |
 | salza2, chipz                            |   39.9 |    16.3 |      9.5 |
-| usocket, bordeaux-threads, flexi-streams |   42.7 |    24.0 |     10.3 |
-| ironclad                                 |   45.4 |    22.8 |      9.6 |
-| UIOP                                     |   38.9 |    19.8 |      9.1 |
-| a function found with =intern=           |   38.9 |    15.5 |      8.8 |
-| =eval= for a configuration               |   38.9 |    19.4 |     11.8 |
+| usocket, bordeaux-threads, flexi-streams |   42.7 |    22.5 |     10.3 |
+| ironclad                                 |   45.4 |    22.0 |      9.1 |
+| UIOP                                     |   38.9 |    18.1 |      9.2 |
+| a function found with =intern=           |   38.9 |    15.6 |      8.9 |
+| =eval= for a configuration               |   38.9 |    17.9 |     10.8 |
 | =eval= and =compile=                     |   39.0 |    28.8 |     18.7 |
-| McCLIM                                   |   63.8 |    55.3 |     22.3 |
+| McCLIM                                   |   63.8 |    55.3 |     21.9 |
 
 McCLIM keeps the compiler because one of its editor commands loads Swank with
-ASDF. =:drop '(:compiler)= gives 45.1 MB.
+ASDF. =:drop '(:compiler)= gives 43.9 MB.
 
 Starting takes 12 to 15 ms, as before.
 
@@ -164,9 +164,9 @@ With =:compression 19=, in MB:
 | Program uses                             | Default | Smallest |
 |------------------------------------------+---------+----------|
 | nothing (hello world)                    |     4.4 |      2.3 |
-| cl-ppcre                                 |     4.5 |      2.4 |
-| usocket, bordeaux-threads, flexi-streams |     6.0 |      2.5 |
-| ironclad                                 |     5.6 |      2.3 |
+| cl-ppcre                                 |     4.6 |      2.4 |
+| usocket, bordeaux-threads, flexi-streams |     5.6 |      2.5 |
+| ironclad                                 |     5.4 |      2.3 |
 | =eval= and =compile=                     |     7.3 |      3.9 |
 | McCLIM                                   |    11.7 |      4.0 |
 
@@ -174,13 +174,13 @@ With =:compression 19=, in MB:
 the shaker, a compressed hello world takes 10.3 MB.
 
 It is off by default because everything has to be unpacked at the start: hello
-world takes 65 to 90 ms instead of 12, and 22 to 30 MB of memory instead of 10 to
-12. SBCL has to be built with =--with-sb-core-compression=, and the program then
+world takes 70 to 100 ms instead of 13, and 24 to 31 MB of memory instead of 10 to
+11. SBCL has to be built with =--with-sb-core-compression=, and the program then
 needs the zstd library where it runs, compressed or not.
 
 ** What the smallest hello world consists of
 
-All of the 8.8 MB:
+All of it, in an earlier version with 8.8 MB:
 
 | In MB                                        | Code | Data |
 |----------------------------------------------+------+------|
@@ -230,8 +230,17 @@ happens to be loaded in the author's session doesn't get into the program.
 Step 2 loads ASDF first, because usocket and ironclad refer to it while they are
 loaded. It gets into the result only if the program uses it.
 
+The compiler is left out by package rather than with a list of functions. Other parts
+of SBCL call about 200 of its functions, and half of these, such as the parser of
+lambda lists, are still in the smallest program. So leaving out all of them would
+break programs. Leaving out only the ways in isn't enough either, it would leave 3 to
+6 MB, because most of the compiler is reached through data: macros, transforms,
+templates. So everything goes except what others call and doesn't lead to
+=compile-component=.
+=contrib/sb-deliver/README= has the details and what to look at when SBCL changes.
+
 The calls are recognized after the compiler's transforms: =intern= can become
-=sb-impl::intern2=. A test checks that all functions on the lists exist.
+=sb-impl::intern2=. A test checks that all functions and slots on the lists exist.
 
 PCL finalizes a class when it is first used. Without =:class-definition= that is no
 longer possible, so all classes are finalized before saving.

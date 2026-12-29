@@ -21,7 +21,7 @@
 (defvar *waiting-slots*)                ; the same for when it can name a slot
 (defvar *queue*)                        ; numbers of the objects to scan
 (defvar *cuts*)                         ; name or function -> replacement
-(defvar *without*)                      ; parts that the program doesn't have
+(defvar *without* '())                  ; parts that the program doesn't have
 (defvar *iteration*)                    ; T if the program iterates over slots,
                                         ; else thunks to call if it does
 (declaim (ftype function compute-cuts no-op value-count))
@@ -170,6 +170,9 @@
          (and package (or (eq package *cl-package*)
                           (sb-impl::system-package-p package))))))
 
+(defun code-name (code)
+  (%simple-fun-name (%code-entry-point code 0)))
+
 ;;; Whether the code is the program's own. That SBCL or ASDF calls something says
 ;;; nothing about the program.
 (defun program-code-p (code)
@@ -293,9 +296,17 @@
                            (mark value id)))
                        it))))
 
+;;; Lists and vectors, such as hooks and readtables, can hold a function that is
+;;; replaced.
+(defun uncut (x)
+  (if (simple-fun-p x)
+      (values (gethash x *cuts* x))
+      x))
+
 (defun apply-rule (rule value from)
   (case rule
-    ((t) (mark value from))
+    ;; A macro of a part that isn't there goes too.
+    ((t) (when (eq (uncut value) value) (mark value from)))
     ;; NIL isn't kept, of the others the members that something else needs are
     ((nil :members :direct-methods))
     (:name (mark-name value from))
@@ -450,7 +461,10 @@
     (sb-c::compiled-debug-fun (name :name) (vars :name))
     ;; how to compile calls
     (sb-alien::alien-type-class
-     (deport-pin-p :compiler) (arg-tn :compiler) (result-tn :compiler))))
+     (deport-pin-p :compiler) (arg-tn :compiler) (result-tn :compiler))
+    ;; Registers lead to all VOPs.
+    (sb-c:storage-class
+     (move-funs :compiler) (move-vops :compiler) (move-arg-vops :compiler))))
 
 (defvar *rules-by-layout*)
 (declaim (type hash-table *rules-by-layout*))
@@ -583,13 +597,6 @@
           do (setf (%instance-ref new i)
                    (if (< i debug-info-rest) (%instance-ref old i) nil)))
     new))
-
-;;; Lists and vectors, such as hooks and readtables, can hold a function that is
-;;; replaced.
-(defun uncut (x)
-  (if (simple-fun-p x)
-      (values (gethash x *cuts* x))
-      x))
 
 ;;; A specialized entry point is as good as the function if that is replaced by
 ;;; one that ignores its arguments and doesn't return.

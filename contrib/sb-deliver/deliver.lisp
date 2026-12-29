@@ -7,9 +7,6 @@
 
 ;;;; In the process that has the program
 
-(defun code-name (code)
-  (%simple-fun-name (%code-entry-point code 0)))
-
 ;;; Return a text that says which function of the marked program calls an entry
 ;;; of PART, or NIL.
 (defun reason-to-keep (part)

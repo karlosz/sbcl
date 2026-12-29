@@ -57,21 +57,14 @@
 
 ;;; Each part, then functions, each a name or a list of name and replacement
 (defparameter *parts*
-  '((:compiler
-     compile compile-file sb-c:compile-in-lexenv sb-c::%compile-in-lexenv
-     sb-c:eval-with-compile-in-lexenv
-     proclaim sb-c::%proclaim sb-c::%compiler-proclaim sb-c::%compiler-defun
-     sb-kernel::%compiler-defstruct sb-kernel::install-hash-based-slot-mapper
-     sb-c::compile-component sb-c::%with-compilation-unit
-     disassemble sb-disassem:disassemble-code-component sb-disassem::disassemble-fun
-     sb-disassem::disassemble-instruction sb-disassem:disassemble-memory
-     (sb-disassem::get-random-tn-name no-op)
-     sb-assem:inst* sb-c:template-or-lose sb-c:primitive-type-or-lose sb-c:make-wired-tn
-     sb-c:make-random-tn sb-c:ir2-convert sb-c::%set-inline-expansion sb-c::print-tn-guts
-     sb-c::emit-and-insert-vop
-     ;; MACROEXPAND-1, DEFCLASS and DEFINE-CONDITION call these for the compiler.
+  '(;; The rest of the compiler is found by COMPILER-CUTS.
+    (:compiler
+     compile compile-file disassemble sb-kernel::%compiler-defstruct
+     ;; These are called in normal operation, for the compiler.
      (sb-c::record-macroexpand-source-path no-op)
-     (sb-kernel::preinform-compiler-about-accessors no-op))
+     (sb-c:%compiler-defun no-values)
+     (sb-kernel::preinform-compiler-about-accessors no-op)
+     (sb-disassem::get-random-tn-name no-op))
     (:evaluator
      eval sb-impl::%simple-eval sb-impl::eval-tlf sb-int:simple-eval-in-lexenv
      sb-eval:eval-in-native-environment sb-eval::eval-in-environment
@@ -127,10 +120,112 @@
 (defparameter *implied-parts*
   '((:compiler . :evaluator) (:evaluator . :names) (:evaluator . :class-definition)))
 
+;;;; The compiler
+
+;;; A function is the compiler's if its name is in one of these packages. For one that
+;;; has no name of its own, such as a method, it's the package it was compiled in.
+(defparameter *compiler-packages*
+  (list "SB-C" "SB-REGALLOC" "SB-ASSEM" "SB-DISASSEM"
+        (package-name sb-assem::*backend-instruction-set-package*)))
+
+;;; Everything that leads to this function is left out.
+(defparameter *compiler-core* 'sb-c::compile-component)
+
+;;; But the interpreter needs these.
+(defparameter *interpreter-needs*
+  '(sb-c::%proclaim sb-c::process-decls sb-c::ir1-convert-combination-args
+    sb-c::funcall-in-macrolet-lexenv))
+
+(defun compiler-code-p (code)
+  (let* ((name (code-name code))
+         (symbol (if (typep name '(cons (member setf macro-function sb-impl::type-expander
+                                         specialized-xep)))
+                     (second name)
+                     name))
+         (package (if (and symbol (symbolp symbol))
+                      (symbol-package symbol)
+                      (sb-c::compiled-debug-info-package (%code-debug-info code)))))
+    (and package
+         (member (package-name package) *compiler-packages* :test #'string=))))
+
+;;; The code of the functions that CODE calls. In a macro they are symbols, since its
+;;; expansion calls them, which takes the interpreter.
+(defun callees (code)
+  (let ((macro-p (and (typep (code-name code) '(cons (eql macro-function)))
+                      (not (without-p :evaluator))))
+        (callees '()))
+    (labels ((visit (x)
+               (typecase x
+                 (fdefn (visit (fdefn-fun x)))
+                 (simple-fun (push (fun-code-header x) callees))
+                 (cons (when macro-p (visit (car x)) (visit (cdr x))))
+                 (symbol
+                  (when (and macro-p (fboundp x))
+                    (visit (or (macro-function x) (%symbol-function x))))))))
+      (loop for i from sb-vm:code-constants-offset below (code-header-words code)
+            do (visit (code-header-ref code i))))
+    callees))
+
+(defun reachable (list function)
+  "Return a table of the members of LIST and what repeated calls of FUNCTION return."
+  (let ((table (make-hash-table :test 'eq)))
+    (loop while list
+          do (let ((x (pop list)))
+               (unless (gethash x table)
+                 (setf (gethash x table) t)
+                 (setq list (append (funcall function x) list)))))
+    table))
+
+;;; The compiler's functions that a program without it doesn't have, and the names of
+;;; those that other code uses. What other code uses stays, with what that uses, unless
+;;; it leads to the core: much of the compiler is useful to others, such as the parser
+;;; of lambda lists. The rest is only in tables: transforms, templates and the like.
+(defun compiler-cuts ()
+  (flet ((map-code (function)
+           (sb-vm:map-allocated-objects
+            (lambda (x type size)
+              (declare (ignore size))
+              (when (and (= type sb-vm:code-header-widetag) (plusp (code-n-entries x)))
+                (funcall function x)))
+            :all))
+         (code (name) (fun-code-header (%symbol-function name))))
+    (let ((compiler (make-hash-table :test 'eq))
+          (callers (make-hash-table :test 'eq))
+          ;; Calls of static functions don't refer to the FDEFN, and VALID-FUNCTION-NAME-P
+          ;; has its functions in a list.
+          (entries (remove-if-not
+                    #'compiler-code-p
+                    (append (map 'list #'code sb-vm:+static-fdefns+)
+                            (loop for (nil . function) in sb-impl::*valid-fun-names-alist*
+                                  collect (fun-code-header function))))))
+      (map-code (lambda (code)
+                  (when (compiler-code-p code) (setf (gethash code compiler) t))))
+      (map-code (lambda (code)
+                  (cond ((gethash code compiler)
+                         (dolist (callee (callees code)) (push code (gethash callee callers))))
+                        ((neq (sb-c::compiled-debug-info-package (%code-debug-info code))
+                              #.*package*)
+                         (dolist (callee (callees code))
+                           (when (gethash callee compiler) (pushnew callee entries)))))))
+      (let* ((core (reachable (list (code *compiler-core*)) (lambda (x) (gethash x callers))))
+             (kept (reachable (append (unless (without-p :evaluator)
+                                       (mapcar #'code *interpreter-needs*))
+                                      (remove-if (lambda (x) (gethash x core)) entries))
+                              (lambda (x)
+                                (remove-if-not (lambda (y)
+                                                 (and (gethash y compiler)
+                                                      (not (gethash y core))))
+                                               (callees x))))))
+        (values (loop for x being each hash-key of compiler
+                      unless (gethash x kept) collect x)
+                (loop for x in entries
+                      unless (gethash x kept) collect (code-name x)))))))
+
 (defun part-entries (part)
   (append (mapcar (lambda (item) (if (consp item) (car item) item))
                   (cdr (assoc part *parts*)))
-          (cdr (assoc part *more-entries*))))
+          (cdr (assoc part *more-entries*))
+          (when (eq part :compiler) (nth-value 1 (compiler-cuts)))))
 
 ;;; How many values FUNCTION returns according to its derived type, NIL if it
 ;;; doesn't return, T if that isn't known
@@ -153,6 +248,14 @@
 
 (defun compute-cuts (without)
   (setq *cuts* (make-hash-table :test 'equal))
+  (when (memq :compiler without)
+    (dolist (code (compiler-cuts))
+      (dotimes (i (code-n-entries code))
+        (let* ((function (%code-entry-point code i))
+               (name (%simple-fun-name function))
+               (stub (make-stub name :compiler)))
+          (setf (gethash function *cuts*) stub)
+          (when (legal-fun-name-p name) (setf (gethash name *cuts*) stub))))))
   (dolist (part without)
     (dolist (item (cdr (assoc part *parts*)))
       (destructuring-bind (name &optional replacement) (ensure-list item)

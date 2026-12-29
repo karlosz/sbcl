@@ -104,6 +104,7 @@
     (assert (search "PROGRAM::MAIN" (output program "error"))))
   (check-program "compile" '(()) '())
   (check-program "define-structure" '(()) '())
+  (check-program "evaluate" '(()) '() '(:compiler))
   (check-program "define" '(()) '() (remove :class-definition *all*)))
 
 (with-test (:name (:deliver :parts-left-out))
@@ -114,6 +115,9 @@
     (assert (not (search "MAIN" (output program "error"))))
     (assert (search "UE9" (output program "char")))
     (assert (equal (string-trim '(#\Newline #\Space) (output program "inside")) "NIL")))
+  (with-program (program "parts" :drop '(:compiler))
+    (assert (search "(:FUN 6)" (output program "eval")))
+    (assert (not (search "SB-C" (output program "inside")))))
   (with-program (program "parts" :drop '(:names) :keep (list (intern "BY-NAME" "PROGRAM")))
     (assert (search ":FOUND" (output program "name")))
     ;; ~/BY-TILDE/ in a constant string is a reference to the function.

@@ -108,6 +108,7 @@
   "../contrib/sb-deliver/tests/define-structure.lisp"
   "../contrib/sb-deliver/tests/define.lisp"
   "../contrib/sb-deliver/tests/edge.lisp"
+  "../contrib/sb-deliver/tests/evaluate.lisp"
   "../contrib/sb-deliver/tests/fail.lisp"
   "../contrib/sb-deliver/tests/late.lisp"
   "../contrib/sb-deliver/tests/parts.lisp"

@@ -10,8 +10,11 @@
 
 ;;; What nothing else should refer to
 (defvar *inside*
-  (append (loop for name in '("IR1-CONVERT-LAMBDA" "IR1-OPTIMIZE" "EMIT-AND-INSERT-VOP")
+  (append (loop for name in '("IR1-CONVERT-LAMBDA" "IR1-OPTIMIZE" "EMIT-AND-INSERT-VOP"
+                              "COMPILE-COMPONENT")
                 collect (make-weak-pointer (fdefinition (find-symbol name "SB-C"))))
+          (loop for name in '(sb-c:move sb-c:call sb-vm::+/fixnum=>fixnum)
+                collect (make-weak-pointer (sb-c:template-or-lose name)))
           (loop for name in '("ENSURE-NON-STANDARD-CLASS" "REAL-ADD-METHOD")
                 collect (make-weak-pointer (fdefinition (find-symbol name "SB-PCL"))))
           (loop for (class name) in '((sb-kernel:ansi-stream "MISC")

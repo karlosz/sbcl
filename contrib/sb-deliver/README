@@ -37,6 +37,28 @@ because compiled calls rely on the derived type. PCL finalizes a class when it i
 first used, for which it needs the functions that define classes, so all classes
 are finalized before saving.
 
+The compiler's functions are found by package: those named in SB-C, SB-REGALLOC,
+SB-ASSEM, SB-DISASSEM and the package of the instructions are left out, except what
+other code calls, such as the parser of lambda lists. What leads to
+COMPILE-COMPONENT is left out in any case. The interpreter processes declarations
+with functions of the compiler that lead there; *INTERPRETER-NEEDS* has these
+exceptions.
+
+The other parts are lists of functions. The evaluator has few ways in. PCL can't be
+divided like the compiler, because it calls generic functions, which doesn't show
+which methods run.
+
+When SBCL changes. These name SBCL's internals:
+ - *PARTS* and *MORE-ENTRIES* (parts.lisp): functions that need a part. If one is
+   missing here, programs become larger.
+ - *SLOT-RULES* and *VARIABLE-RULES* (mark.lisp): slots and variables that don't
+   count as references. If one is missing here, programs become larger, too.
+ - What the program needs but only refers to in a way that the marker doesn't see,
+   such as a call through a static FDEFN. If this is missing, something fails with an
+   undefined function or an error that names a part.
+tests/sb-deliver.impure.lisp checks that the functions and slots exist, that programs
+do the same as before, and that nothing of the compiler, such as a VOP, is left.
+
 Pruning (prune.lisp). References to unmarked objects are removed after
 SB-IMPL::DEINIT. The collection that is part of saving does the rest.
 
