@@ -3,8 +3,8 @@ SB-DELIVER: executables without the parts of SBCL that a program can't reach
     (require :sb-deliver)
     (sb-deliver:deliver :my-app)
 
-The documentation string of DELIVER describes the arguments, and
-doc/internals-notes/deliver.org the design. This is about how it works.
+How to use it is in the manual (manual.lisp), the design and measurements in
+doc/internals-notes/deliver.org. This is about how it works.
 
 DELIVER (deliver.lisp) starts new Lisps: one loads the program and saves a core
 with everything, another starts from that core, leaves out what isn't needed and

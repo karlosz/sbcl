@@ -10,6 +10,7 @@
   :splice (splice-contrib "SB-ACLREPL")
   :splice (splice-contrib "SB-CONCURRENCY")
   :splice (splice-contrib "SB-COVER")
+  :splice (splice-contrib "SB-DELIVER")
   :splice (splice-contrib "SB-GROVEL")
   :splice (splice-contrib "SB-INTROSPECT")
   (@sb-manual section)

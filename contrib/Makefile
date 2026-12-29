@@ -9,7 +9,7 @@ active_contribs = $(filter-out $(SBCL_CONTRIB_BLOCKLIST),$(contribs))
 
 # Contribs that have a manual.lisp to be built into <contrib>-manual.fasl
 documented_contribs = sb-aclrepl sb-bsd-sockets sb-concurrency \
-    sb-cover sb-grovel sb-introspect sb-md5 sb-posix sb-queue \
+    sb-cover sb-deliver sb-grovel sb-introspect sb-md5 sb-posix sb-queue \
     sb-rotate-byte sb-simd sb-simple-streams sb-sprof
 
 active_documented_contribs = \

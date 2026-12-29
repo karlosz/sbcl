@@ -643,6 +643,8 @@
         (sb-cover:enable-coverage-logging function)
         ;; Its comment wants to get rid of it.
         (sb-cover:get-coverage function)))
+      #+#.(sb-manual::when-package/reader "SB-DELIVER")
+      (sb-deliver)
       #+#.(sb-manual::when-package/reader "SB-EXECUTABLE")
       (sb-executable :undocumented t)
       #+#.(sb-manual::when-package/reader "SB-GMP")

@@ -472,7 +472,9 @@ default toplevel does, use this function."
   "To facilitate distribution of SBCL applications using external
   resources, the filesystem location of the SBCL core file being used
   is available from Lisp."
-  (sb-ext:*core-pathname* (variable "<varies>")))
+  (sb-ext:*core-pathname* (variable "<varies>"))
+  "The contributed module @SB-DELIVER makes executables without the
+  parts of SBCL that a program doesn't need.")
 
 (defsection @default-toplevel (:title "Default Toplevel")
   "SBCL's default toplevel function processes @TOPLEVEL-OPTIONS,

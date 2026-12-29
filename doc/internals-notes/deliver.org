@@ -23,39 +23,15 @@ seconds once the program is compiled.
 The idea is that =deliver= finds out by itself what the program needs, says why
 it kept something big, and lets the author overrule it.
 
+How to use it is in the manual, section "sb-deliver". This is about why it is made
+the way it is.
+
 * Interface
 
-#+begin_example
-deliver system &key file toplevel keep drop compression test
-#+end_example
-
-- =system= :: the name of an ASDF system, or a list of compiled files.
-- =file= :: the executable. Default: the system's =:build-pathname=.
-- =toplevel= :: the function to start with. Default: the system's
-  =:entry-point=.
-- =keep=, =drop= :: lists of parts, see below. =keep= also takes symbols and
-  packages.
-- =compression= :: as for =save-lisp-and-die=: =t= or a level from -7 to 22. Off by
-  default, see "Compression" for what it costs.
-- =test= :: a list of argument lists. For each, the program is run before and
-  after shaking, and output and exit code must be the same. If not, =deliver=
-  signals an error that shows the first different line. The executable stays, so
-  that one can look at it.
-
-ASDF already has =:entry-point= and =:build-pathname= for its own way to make
-programs, so many systems need no other description:
-
-#+begin_src lisp
-(defsystem "my-app"
-  :depends-on ("cl-ppcre")
-  :build-pathname "my-app"
-  :entry-point "my-app:main"
-  :components ((:file "my-app")))
-
-(deliver :my-app
-         :drop '(:external-formats :character-names)
-         :test '(("--version") ("input.txt")))
-#+end_src
+There is one function, and its only required argument is the name of a system. ASDF
+already has =:entry-point= and =:build-pathname= for its own way to make programs, so
+many systems need no other description. For each list of arguments in =:test=, the
+program is run before and after shaking.
 
 ** Parts
 

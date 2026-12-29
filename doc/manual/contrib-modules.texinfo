@@ -8,6 +8,7 @@
 * sb-aclrepl: sb aclrepl.
 * sb-concurrency: sb concurrency.
 * sb-cover: sb cover.
+* sb-deliver: sb deliver.
 * sb-grovel: sb grovel.
 * sb-introspect: sb introspect.
 * sb-manual: sb manual.
@@ -39,6 +40,7 @@ HTML, PDF, and Info formats.
 @include ../../contrib/sb-aclrepl/sb-aclrepl.texinfo
 @include ../../contrib/sb-concurrency/sb-concurrency.texinfo
 @include ../../contrib/sb-cover/sb-cover.texinfo
+@include ../../contrib/sb-deliver/sb-deliver.texinfo
 @include ../../contrib/sb-grovel/sb-grovel.texinfo
 @include ../../contrib/sb-introspect/sb-introspect.texinfo
 @include ../../contrib/sb-manual/sb-manual.texinfo

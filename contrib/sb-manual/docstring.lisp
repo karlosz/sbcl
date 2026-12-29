@@ -28,6 +28,7 @@
     ("SB-CONCURRENCY" "SB-CONCURRENCY")
     ("SB-COVER" "SB-COVER")
     ("SB-DEBUG" "SB-DEBUG")
+    ("SB-DELIVER" "SB-DELIVER")
     ("SB-EXT" "SB-IMPL")
     ("SB-GRAY" "SB-GRAY")
     ("SB-GROVEL" "SB-GROVEL")

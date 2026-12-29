@@ -749,6 +749,9 @@ is available from Lisp.
 @deffn{Variable} sb-ext:*core-pathname*
 The absolute pathname of the running SBCL core.
 @end deffn
+The contributed module @ref{sb deliver} makes executables without the
+parts of SBCL that a program doesn't need.
+
 @node default toplevel
 @subsection Default Toplevel
 
